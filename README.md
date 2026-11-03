@@ -1,29 +1,70 @@
-# GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction (WACV 2027)
+<h1 align="center">GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction</h1>
 
-**grtmesh** (**G**PU, **R**eal-time, **T**extured **MESH**) is the library that implements the method, with namespaces `grtmesh` and `grtmesh::tex`. Source-available
-under a noncommercial license; see [License](#license).
+<p align="center">
+  Hiroyuki Sato
+</p>
 
-grtmesh turns synchronized depth + color images from several calibrated RGB-D
-sensors into a textured triangle mesh (OBJ + a single UV atlas) every frame,
-with the whole pipeline resident on the GPU: dense **TSDF fusion** of all views
-in one kernel, **marching cubes**, **connected-component noise removal** on the
-extracted mesh, **per-face view selection with UV inpainting** for faces no
-camera sees well, packing into a **single texture atlas** (per-camera bands),
-and finally a **low-frequency radiometric seam correction** that estimates a
-smooth per-camera gain field from the texture seams and bakes it into the
-atlas. Geometry, adjacency, view selection and the seam solve all stay on the
-device; the host only stages the input images and receives the finished mesh.
+<p align="center">
+  MinD in a Device Co., Ltd.
+</p>
 
-## Citation
+<p align="center">
+  IEEE/CVF Winter Conference on Applications of Computer Vision (WACV 2027)
+</p>
+
+<p align="center">
+  <a href="https://unclearness.github.io/grtmesh/"><img src="https://img.shields.io/badge/🌐%20Project-Page-4285F4?style=flat" alt="Project Page"></a>
+  <a href="https://arxiv.org/abs/2611.03033"><img src="https://img.shields.io/badge/arXiv-2611.03033-B31B1B?style=flat" alt="arXiv"></a>
+  <a href="https://youtu.be/6x7QcV5WhSI"><img src="https://img.shields.io/badge/▶%20Video-YouTube-FF0000?style=flat" alt="Video"></a>
+  <a href="https://github.com/unclearness/grtmesh"><img src="https://img.shields.io/github/stars/unclearness/grtmesh?style=social" alt="GitHub Stars"></a>
+</p>
+
+<p align="center">
+  <img src="doc/images/teaser.jpg" width="100%" alt="CMU Panoptic office2 rendered from a held-out camera: ground truth, Open3D (CPU), nvblox, ours (13.1 ms/frame) and the offline baseline (~13 s/frame)">
+</p>
+
+This is the official implementation of the WACV 2027 paper. **grtmesh**
+(**G**PU-Native **R**eal-Time **T**extured **Mesh**) turns synchronized depth +
+color images from several calibrated RGB-D sensors into a textured triangle mesh
+(OBJ + a single UV atlas) every frame, with the whole pipeline resident on the
+GPU: dense **TSDF fusion** of all views in one kernel, **marching cubes**,
+**connected-component noise removal** on the extracted mesh, **per-face view
+selection with UV inpainting** for faces no camera sees well, packing into a
+**single texture atlas** (per-camera bands), and finally a **low-frequency
+radiometric seam correction** that estimates a smooth per-camera gain field from
+the texture seams and bakes it into the atlas. Geometry, adjacency, view
+selection and the seam solve all stay on the device; the host only stages the
+input images and receives the finished mesh. The library has the namespaces
+`grtmesh` and `grtmesh::tex`; it is source-available under a noncommercial
+license (see [License](#license)).
+
+## BibTeX
 
 ```bibtex
-@inproceedings{sato2027grtmesh,
-  title     = {GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction},
-  author    = {Sato, Hiroyuki},
-  booktitle = {Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision (WACV)},
-  year      = {2027}
+@InProceedings{Sato_2027_WACV,
+    author    = {Sato, Hiroyuki},
+    title     = {GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction},
+    booktitle = {Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision (WACV)},
+    year      = {2027}
 }
 ```
+
+---
+
+## Table of Contents
+
+- [Requirements](#requirements)
+- [Data](#data)
+- [Clone](#clone)
+- [Configure and build (Windows)](#configure-and-build-windows)
+- [Configure and build (Ubuntu 24.04)](#configure-and-build-ubuntu-2404)
+- [Applications](#applications-binrelease)
+- [Environment variables](#environment-variables)
+- [Library usage](#library-usage)
+- [Python scripts](#python-scripts-python)
+- [Layout](#layout)
+- [License](#license)
+- [C++ style checks](#c-style-checks)
 
 ## Requirements
 
@@ -540,6 +581,7 @@ app/                            sample / evaluation apps (namespace grtmesh::app
                                 rgbd_sequence_dataset.cc), OBJ/PLY writers (mesh_io.cc), one main per app
 python/                         data preparation, evaluation, rendering, baselines, synthetic sequence
 doc/                            reproduce_cmu_panoptic.md (paper experiments, step by step)
+                                images/teaser.jpg (README figure)
 third_party/                    eigen, json (git submodules)
 ```
 
