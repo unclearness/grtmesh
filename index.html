@@ -9,7 +9,7 @@
   <title>GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction</title>
   <meta property="og:title" content="GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction">
   <meta property="og:description" content="WACV 2027. Per-frame textured meshes from multiple RGB-D sensors with the whole pipeline on the GPU.">
-  <meta property="og:image" content="static/images/pipeline.png">
+  <meta property="og:image" content="static/images/teaser.jpg">
 
   <link href="https://fonts.googleapis.com/css?family=Google+Sans|Noto+Sans|Castoro" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bulma@0.9.4/css/bulma.min.css">
@@ -71,15 +71,9 @@
 <section class="hero teaser">
   <div class="container is-max-desktop">
     <div class="hero-body">
-      <div class="compare-row">
-        <figure><img src="static/images/office2_gt.jpg" alt="Ground-truth image of a held-out camera on office2"><figcaption>Ground truth</figcaption></figure>
-        <figure><img src="static/images/office2_o3d_nr.jpg" alt="Open3D (CPU) reconstruction with per-vertex color"><figcaption>Open3D (CPU)</figcaption></figure>
-        <figure><img src="static/images/office2_nvblox.jpg" alt="nvblox reconstruction with per-vertex color"><figcaption>nvblox</figcaption></figure>
-        <figure><img src="static/images/office2_ours.jpg" alt="Our textured mesh rendered from the held-out camera"><figcaption><b>Ours</b> (13.1 ms/frame)</figcaption></figure>
-        <figure><img src="static/images/office2_poisson.jpg" alt="Offline baseline: screened Poisson reconstruction and mvs-texturing"><figcaption>Offline (~13 s/frame)</figcaption></figure>
-      </div>
+      <img class="figure" src="static/images/teaser.jpg" alt="Back of a person reconstructed from five cameras, without and with seam correction: patches of different brightness from different cameras disappear with the correction.">
       <h2 class="subtitle has-text-centered">
-        Meshes reconstructed from five Kinects of CMU Panoptic <i>office2</i>, rendered from a held-out camera.
+        Textured mesh from an in-house five-camera capture, without and with our real-time seam correction.
       </h2>
     </div>
   </div>
@@ -177,12 +171,21 @@
       <p>We reconstruct from five Kinects and render the result from the other five, which are not used as input.</p>
     </div>
     <div class="compare-row">
+      <figure><img src="static/images/office2_gt.jpg" alt="Ground-truth image of a held-out camera on office2"><figcaption>Ground truth</figcaption></figure>
+      <figure><img src="static/images/office2_o3d_nr.jpg" alt="Open3D (CPU) reconstruction with per-vertex color"><figcaption>Open3D (CPU)</figcaption></figure>
+      <figure><img src="static/images/office2_nvblox.jpg" alt="nvblox reconstruction with per-vertex color"><figcaption>nvblox</figcaption></figure>
+      <figure><img src="static/images/office2_ours.jpg" alt="Our textured mesh rendered from the held-out camera"><figcaption><b>Ours</b> (13.1 ms/frame)</figcaption></figure>
+      <figure><img src="static/images/office2_poisson.jpg" alt="Offline baseline: screened Poisson reconstruction and mvs-texturing"><figcaption>Offline (~13 s/frame)</figcaption></figure>
+    </div>
+    <p class="caption"><i>office2</i></p>
+    <div class="compare-row">
       <figure><img src="static/images/band2_gt.jpg" alt="Ground truth, band2"><figcaption>Ground truth</figcaption></figure>
       <figure><img src="static/images/band2_o3d_nr.jpg" alt="Open3D (CPU), band2"><figcaption>Open3D (CPU)</figcaption></figure>
       <figure><img src="static/images/band2_nvblox.jpg" alt="nvblox, band2"><figcaption>nvblox</figcaption></figure>
       <figure><img src="static/images/band2_ours.jpg" alt="Ours, band2"><figcaption><b>Ours</b></figcaption></figure>
       <figure><img src="static/images/band2_poisson.jpg" alt="Offline baseline, band2"><figcaption>Offline</figcaption></figure>
     </div>
+    <p class="caption"><i>band2</i></p>
 
     <h3 class="title is-4">Seam correction</h3>
     <div class="columns">
