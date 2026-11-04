@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="doc/images/teaser.jpg" width="100%" alt="CMU Panoptic office2 rendered from a held-out camera: ground truth, Open3D (CPU), nvblox, ours (13.1 ms/frame) and the offline baseline (~13 s/frame)">
+  <img src="doc/images/teaser.jpg" width="100%" alt="Textured mesh from an in-house five-camera capture, without and with seam correction">
 </p>
 
 This is the official implementation of the WACV 2027 paper. **grtmesh**
