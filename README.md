@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  IEEE/CVF Winter Conference on Applications of Computer Vision (WACV 2027)
+  IEEE/CVF Winter Conference on Applications of Computer Vision (WACV 2027), Applications Track
 </p>
 
 <p align="center">
