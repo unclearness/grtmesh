@@ -14,8 +14,10 @@
 
 <p align="center">
   <a href="https://unclearness.github.io/grtmesh/"><img src="https://img.shields.io/badge/🌐%20Project-Page-4285F4?style=flat" alt="Project Page"></a>
+  <a href="https://openaccess.thecvf.com/content/WACV2027/html/Sato_GPU-Native_Real-Time_Textured_Mesh_Reconstruction_with_Seam-Aware_Multi-View_Radiometric_Correction_WACV_2027_paper.html"><img src="https://img.shields.io/badge/CVF-Paper-0070C0?style=flat" alt="Paper (CVF)"></a>
+  <a href="https://openaccess.thecvf.com/content/WACV2027/papers/Sato_GPU-Native_Real-Time_Textured_Mesh_Reconstruction_with_Seam-Aware_Multi-View_Radiometric_Correction_WACV_2027_paper.pdf"><img src="https://img.shields.io/badge/Paper-PDF-092D52?style=flat" alt="Paper PDF"></a>
   <a href="https://arxiv.org/abs/2611.03033"><img src="https://img.shields.io/badge/arXiv-2611.03033-B31B1B?style=flat" alt="arXiv"></a>
-  <a href="https://youtu.be/6x7QcV5WhSI"><img src="https://img.shields.io/badge/▶%20Video-YouTube-FF0000?style=flat" alt="Video"></a>
+  <a href="https://www.youtube.com/watch?v=4oDqrn9WXg0"><img src="https://img.shields.io/badge/YouTube-Oral%20%284%20min%29-FF0000?style=flat&amp;logo=youtube&amp;logoColor=white" alt="Oral presentation on YouTube (4 min)"></a>
   <a href="https://github.com/unclearness/grtmesh"><img src="https://img.shields.io/github/stars/unclearness/grtmesh?style=social" alt="GitHub Stars"></a>
 </p>
 
