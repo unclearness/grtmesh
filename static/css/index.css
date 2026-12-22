@@ -15,6 +15,10 @@ body {
   margin-top: 0.5rem;
 }
 
+@media screen and (max-width: 359px) {
+  .publication-venue { margin-inline: -1rem; }
+}
+
 .venue-note {
   font-weight: normal;
 }
