@@ -9,7 +9,7 @@
   <title>GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction</title>
   <meta property="og:title" content="GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction">
   <meta property="og:description" content="WACV 2027. Per-frame textured meshes from multiple RGB-D sensors with the whole pipeline on the GPU.">
-  <meta property="og:image" content="static/images/teaser.jpg">
+  <meta property="og:image" content="https://unclearness.github.io/grtmesh/static/images/teaser.jpg">
 
   <link href="https://fonts.googleapis.com/css?family=Google+Sans|Noto+Sans|Castoro" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bulma@0.9.4/css/bulma.min.css">
@@ -24,40 +24,49 @@
     <div class="container is-max-desktop">
       <div class="columns is-centered">
         <div class="column has-text-centered">
-          <h1 class="title is-2 publication-title">GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction</h1>
-          <div class="is-size-5 publication-authors">
+          <h1 class="title is-2 is-size-4-mobile publication-title">GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction</h1>
+          <div class="is-size-5 is-size-6-mobile publication-authors">
             <span class="author-block">Hiroyuki Sato</span>
           </div>
-          <div class="is-size-5 publication-authors">
+          <div class="is-size-5 is-size-6-mobile publication-authors">
             <span class="author-block">MinD in a Device Co., Ltd.</span>
           </div>
-          <div class="is-size-5 publication-venue">WACV 2027 <span class="venue-note">(Applications Track, Accepted in Round 1)</span></div>
+          <div class="is-size-5 is-size-6-mobile publication-venue">
+            WACV 2027 <span class="venue-note is-inline-block">(Applications Track, pp. 2239&ndash;2248)</span>
+          </div>
 
-          <div class="column has-text-centered">
+          <div class="column has-text-centered px-0">
             <div class="publication-links">
-              <!-- Paper: set href and remove "disabled" once the CVF Open Access page is online. -->
-              <span class="link-block">
-                <a class="button is-normal is-rounded is-dark" disabled title="Available once the CVF Open Access proceedings are published">
-                  <span class="icon"><i class="fas fa-file-pdf"></i></span>
-                  <span>Paper</span>
+              <span class="link-block is-inline-block">
+                <a href="https://openaccess.thecvf.com/content/WACV2027/html/Sato_GPU-Native_Real-Time_Textured_Mesh_Reconstruction_with_Seam-Aware_Multi-View_Radiometric_Correction_WACV_2027_paper.html" class="external-link button is-normal is-rounded is-dark px-4">
+                  <span class="icon"><i class="fas fa-file-lines" aria-hidden="true"></i></span>
+                  <span>Paper (CVF)</span>
+                </a>
+                <a href="https://openaccess.thecvf.com/content/WACV2027/papers/Sato_GPU-Native_Real-Time_Textured_Mesh_Reconstruction_with_Seam-Aware_Multi-View_Radiometric_Correction_WACV_2027_paper.pdf" class="external-link button is-normal is-rounded is-dark px-4">
+                  <span class="icon"><i class="fas fa-file-pdf" aria-hidden="true"></i></span>
+                  <span>PDF</span>
                 </a>
               </span>
-              <span class="link-block">
-                <a href="https://arxiv.org/abs/2611.03033" class="external-link button is-normal is-rounded is-dark">
-                  <span class="icon"><i class="ai ai-arxiv"></i></span>
+              <span class="link-block is-inline-block">
+                <a href="https://arxiv.org/abs/2611.03033" class="external-link button is-normal is-rounded is-dark px-4">
+                  <span class="icon"><i class="ai ai-arxiv" aria-hidden="true"></i></span>
                   <span>arXiv</span>
                 </a>
-              </span>
-              <span class="link-block">
-                <a href="https://youtu.be/6x7QcV5WhSI" class="external-link button is-normal is-rounded is-dark">
-                  <span class="icon"><i class="fab fa-youtube"></i></span>
-                  <span>Video</span>
+                <a href="https://github.com/unclearness/grtmesh" class="external-link button is-normal is-rounded is-dark px-4">
+                  <span class="icon"><i class="fab fa-github" aria-hidden="true"></i></span>
+                  <span>Code</span>
                 </a>
               </span>
-              <span class="link-block">
-                <a href="https://github.com/unclearness/grtmesh" class="external-link button is-normal is-rounded is-dark">
-                  <span class="icon"><i class="fab fa-github"></i></span>
-                  <span>Code</span>
+              <span class="link-block is-inline-block">
+                <a href="https://www.youtube.com/watch?v=4oDqrn9WXg0" class="external-link button is-normal is-rounded is-dark px-4">
+                  <span class="icon"><i class="fab fa-youtube" aria-hidden="true"></i></span>
+                  <span>4-min talk</span>
+                </a>
+                <a href="https://youtu.be/6x7QcV5WhSI" class="external-link button is-normal is-rounded is-dark px-4"
+                   title="Supplementary video (2:33, no audio)">
+                  <span class="icon"><i class="fab fa-youtube" aria-hidden="true"></i></span>
+                  <span class="is-hidden-mobile">Supplementary video</span>
+                  <span class="is-hidden-tablet">2:33 demo</span>
                 </a>
               </span>
             </div>
@@ -110,13 +119,18 @@
 
     <div class="columns is-centered has-text-centered">
       <div class="column is-four-fifths">
-        <h2 class="title is-3" id="video">Video</h2>
+        <h2 class="title is-3" id="video">WACV 2027 Talk</h2>
         <div class="publication-video">
-          <iframe src="https://www.youtube-nocookie.com/embed/6x7QcV5WhSI?rel=0"
-                  title="Supplementary video" frameborder="0"
+          <iframe src="https://www.youtube-nocookie.com/embed/4oDqrn9WXg0?rel=0"
+                  title="WACV 2027 talk on real-time textured mesh reconstruction (4 minutes)" frameborder="0"
                   allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen"
                   allowfullscreen loading="lazy"></iframe>
         </div>
+        <p class="caption mt-3">
+          <a class="is-inline-block" href="https://www.youtube.com/watch?v=4oDqrn9WXg0&amp;t=58s">0:58 Exposure seams</a> &middot;
+          <a class="is-inline-block" href="https://www.youtube.com/watch?v=4oDqrn9WXg0&amp;t=131s">2:11 Before and after correction</a> &middot;
+          <a class="is-inline-block" href="https://www.youtube.com/watch?v=4oDqrn9WXg0&amp;t=178s">2:58 GPU runtime</a>
+        </p>
       </div>
     </div>
   </div>
@@ -153,6 +167,31 @@
 <section class="section">
   <div class="container is-max-desktop">
     <h2 class="title is-3">Results</h2>
+
+    <div class="columns is-centered">
+      <div class="column is-four-fifths">
+        <h3 class="title is-4" id="supplementary-video">Supplementary video</h3>
+        <div class="content">
+          <p>
+            Compare free-viewpoint reconstructions on
+            <a href="https://youtu.be/6x7QcV5WhSI?t=44"><i>office2</i></a> and
+            <a href="https://youtu.be/6x7QcV5WhSI?t=76"><i>band2</i></a>.
+            The <a href="https://youtu.be/6x7QcV5WhSI?t=108">in-house capture</a> shows how
+            noise removal, inpainting and seam correction affect the moving subject.
+          </p>
+        </div>
+        <div class="publication-video">
+          <iframe src="https://www.youtube-nocookie.com/embed/6x7QcV5WhSI?rel=0"
+                  title="Supplementary video showing reconstruction comparisons and processing stages (2 minutes 33 seconds, silent)" frameborder="0"
+                  allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                  allowfullscreen loading="lazy"></iframe>
+        </div>
+        <p class="caption mt-3">
+          2:33 &middot; No audio &middot;
+          <a href="https://openaccess.thecvf.com/content/WACV2027/supplemental/Sato_GPU-Native_Real-Time_Textured_WACV_2027_supplemental.zip">Download the supplemental PDF and video (ZIP, 140 MB)</a>
+        </p>
+      </div>
+    </div>
 
     <h3 class="title is-4">Runtime</h3>
     <div class="columns">
@@ -249,7 +288,9 @@
     author    = {Sato, Hiroyuki},
     title     = {GPU-Native Real-Time Textured Mesh Reconstruction with Seam-Aware Multi-View Radiometric Correction},
     booktitle = {Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision (WACV)},
-    year      = {2027}
+    month     = {January},
+    year      = {2027},
+    pages     = {2239-2248}
 }</code></pre>
   </div>
 </section>
