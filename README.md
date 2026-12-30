@@ -440,12 +440,23 @@ for (;;) {
 }
 ```
 
-The maps equal `cv::initUndistortRectifyMap(..., CV_16SC2)` of OpenCV 4.x's
-AVX2 path entry for entry, and the result matches the apps' CPU path. Depth is
-sampled at the nearest source pixel in both; `cv::remap` with `INTER_NEAREST`
-is not used because OpenCV 4.x rounds these maps to the wrong neighbor.
 `preprocessor.Run(sensor, frames)` downloads the images into `frames`
 instead.
+
+Color uses bilinear interpolation and fixed-point maps matching the OpenCV
+4.x AVX2 implementation of `cv::initUndistortRectifyMap(..., CV_16SC2)`.
+For depth, both paths use `BuildDepthUndistortMap` to round the continuous
+source coordinates once, with half-pixel ties toward the larger coordinate.
+This avoids both the 1/32-pixel quantization of the color maps and the
+[fixed-point nearest rounding bug](https://github.com/opencv/opencv/pull/29145)
+fixed in OpenCV 4.14.0 and 5.1.0. Out-of-bounds samples and depths beyond the
+far threshold become zero.
+
+Depth-to-color registration divides by the transformed color-camera depth.
+If several samples hit the same z-buffer cell, the nearest positive finite
+depth wins. These changes affect geometry and visibility. See the
+[reproduction notes](doc/reproduce_cmu_panoptic.md#3-build) to compare with
+earlier results.
 
 `mesh.atlas` owns its pixel storage (a pooled pinned CUDA host buffer). It
 stays valid after later frames and after the `Mesher` is destroyed. Copies of
@@ -465,6 +476,8 @@ correction history.
 Regression checks (requires a CUDA GPU): configure with
 `-DGRTMESH_BUILD_TESTS=ON`, build, then run
 `ctest --test-dir win_build -C Release --output-on-failure`.
+With `GRTMESH_BUILD_APPS=ON`, CTest also checks CPU and CUDA preprocessing
+against analytically projected depth samples, including strided CPU input.
 
 `app/mesh_io.cc` (`grtmesh::app::SaveAsObj`) shows how to write the result as OBJ +
 MTL + JPG.

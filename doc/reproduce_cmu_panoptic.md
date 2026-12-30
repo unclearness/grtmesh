@@ -58,6 +58,15 @@ byte-identical to the exports used for the paper (verified on frames
 
 ## 3. Build
 
+For the original GPU preprocessing used in the paper, check out
+[`32c4245`](https://github.com/unclearness/grtmesh/commit/32c42458dbd72d54229c9dd527aa4448f0340ca9)
+before building. The current code rounds depth coordinates directly to the
+nearest pixel and uses color-camera Z for depth registration. This can
+change reconstructed geometry, occlusion tests and textures. Switching
+OpenCV versions alone cannot restore the old GPU behavior. Rebuild both
+the uncorrected and corrected runs at the same revision and regenerate
+their renders and common evaluation mask.
+
 See [README.md](../README.md#configure-and-build-windows). The executable is
 `bin/Release/cmu_panoptic.exe`.
 

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// CUDA kernels of InputPreprocessor. They reproduce the CPU reference of the
-// sample apps (bilinear color, nearest depth, the
-// far-depth cut and the depth-to-color z-buffer) operation for operation, so
-// the two paths give the same images.
+// InputPreprocessor kernels for bilinear color, nearest depth, the
+// far-depth cut and depth-to-color registration.
 #ifndef GRTMESH_SRC_GRTMESH_INPUT_PREPROCESSOR_KERNELS_CUH_
 #define GRTMESH_SRC_GRTMESH_INPUT_PREPROCESSOR_KERNELS_CUH_
 
