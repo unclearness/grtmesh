@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include <algorithm>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+#include "app/util.h"
+
+namespace {
+
+using grtmesh::app::SourceFrame;
+using grtmesh::app::SourceFramePtr;
+
+void Require(bool ok, const char* message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+SourceFramePtr MakeFrame() {
+  auto frame = std::make_shared<SourceFrame>();
+  frame->color_calibration.width = frame->color_calibration.height = 20;
+  frame->color_calibration.intrinsics = {8.f, 8.f, 10.f, 10.f};
+  frame->depth_calibration = frame->color_calibration;
+  frame->color = cv::Mat3b(20, 20, cv::Vec3b(1, 2, 3));
+  frame->depth = cv::Mat1f(20, 20, 0.f);
+  return frame;
+}
+
+void CheckBoth(const SourceFramePtr& source, const std::vector<float>& expected,
+               int repeats) {
+  grtmesh::app::UndistortPreprocessor cpu;
+  grtmesh::InputPreprocessor gpu;
+  cpu.options.depth_far_threshold = gpu.options.depth_far_threshold = 5.f;
+  SourceFrame packed = *source;
+  packed.depth = source->depth.clone();
+  const auto sensor = grtmesh::app::ToSensorFrame(packed);
+  Require(cpu.Init({source}) && gpu.Init({sensor}), "preprocessor init");
+
+  std::vector<grtmesh::RgbdFramePtr> host, device;
+  for (int i = 0; i < repeats; ++i) {
+    Require(cpu.Run({source}, host), "CPU preprocessing");
+    Require(gpu.Run({sensor}, device), "GPU preprocessing");
+    const auto matches = [&](const grtmesh::DepthImage& image) {
+      return !image.empty() && image.size() == expected.size() &&
+             std::equal(expected.begin(), expected.end(), image.data());
+    };
+    Require(matches(host[0]->depth_in_color), "CPU registered depth");
+    Require(matches(device[0]->depth_in_color), "GPU registered depth");
+  }
+}
+
+void StridedDepthRemap() {
+  auto source = MakeFrame();
+  source->depth_calibration.distortion[0] = 0.49f;
+  source->color_calibration = source->depth_calibration;
+  cv::Mat1f padded(20, 22, 9.f);
+  source->depth = padded(cv::Rect(1, 0, 20, 20));
+  Require(!source->depth.isContinuous(), "expected a strided input");
+  source->depth.setTo(0.f);
+
+  // At (14,10), x = 0.5 and r^2 = 0.25, so the source is (14.49,10).
+  // Quantizing first to 1/32 would pick 15. Output x = 15 maps to 15.957...
+  // and reads depth 7, which the far cut should discard.
+  source->depth(10, 14) = 1.f;
+  source->depth(10, 15) = 2.f;
+  source->depth(10, 16) = 7.f;
+  std::vector<float> expected(20 * 20, 0.f);
+  expected[10 * 20 + 14] = 1.f;
+  CheckBoth(source, expected, 1);
+
+  grtmesh::app::UndistortPreprocessor cpu;
+  Require(cpu.Init({source}), "CPU init");
+  source->depth = padded(cv::Rect(1, 0, 19, 20));
+  std::vector<grtmesh::RgbdFramePtr> frames;
+  Require(!cpu.Run({source}, frames), "reject depth size mismatch");
+}
+
+void ProjectAndResolveOcclusion() {
+  auto source = MakeFrame();
+  source->depth_to_color.translation().z() = -1.f;
+  source->depth(10, 10) = 0.5f;  // behind the color camera
+  source->depth(9, 9) = 1.f;     // Zc = 0
+
+  // Both points project to (14,14): 10 + 2*2/1 = 10 + 3*4/3.
+  // Mirror in y for another collision at (14,6) in reverse scan order.
+  source->depth(12, 12) = 2.f;
+  source->depth(13, 13) = 4.f;
+  source->depth(7, 13) = 4.f;
+  source->depth(8, 12) = 2.f;
+  // The nearer point has Zc = 1. Cells (5,5) and (5,2) of the 7x7
+  // z-buffer expand to two 3x3 blocks after nearest upsampling.
+  std::vector<float> expected(20 * 20, 0.f);
+  for (int y = 15; y <= 17; ++y) {
+    for (int x = 15; x <= 17; ++x) {
+      expected[y * 20 + x] = expected[(y - 9) * 20 + x] = 1.f;
+    }
+  }
+  CheckBoth(source, expected, 8);
+}
+
+}  // namespace
+
+int main() {
+  try {
+    StridedDepthRemap();
+    ProjectAndResolveOcclusion();
+    std::cout << "PASS: CPU and GPU depth preprocessing\n";
+    return 0;
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL: " << e.what() << '\n';
+    return 1;
+  }
+}
