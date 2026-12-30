@@ -331,6 +331,9 @@ is loaded and undistorted while the current one is reconstructed), or all at
 once before the loop with `--preload`.
 
 Every requested frame must contain both images for every selected Kinect.
+The default selects every Kinect in the calibration, so for an export with
+fewer Kinects (e.g. after `panoptic_download.py --num_kinects N`) choose them
+with `--kinect-ids` or `NUM_KINECTS`.
 Camera slots stay in calibration order. If a selected image is missing or
 unreadable, processing stops at that frame and reports its path. The apps
 finish saving the preceding frame even if loading the next one fails.

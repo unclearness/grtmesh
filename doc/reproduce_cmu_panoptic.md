@@ -103,6 +103,12 @@ The paper's numbers come from a Visual Studio 2022 build (MSVC 14.44) with
 CUDA 13.2; the default Visual Studio 2026 build produces the same geometry but
 its runtimes may differ slightly. Free-view videos: reconstruct 400-2399 (the EMA is on by default).
 
+The export of `160906_band2` has no images of Kinect 8 for frames 1390-1396,
+because its sync tables have no Kinect 8 frame close enough in time, so a
+reconstruction from the even Kinects stops at frame 1390. Run the two parts
+separately: `--start-frame 400 --end-frame 1390`, then
+`--start-frame 1397 --end-frame 2400`.
+
 ## 5. Render the held-out views
 
 ```

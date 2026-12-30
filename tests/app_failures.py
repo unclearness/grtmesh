@@ -70,6 +70,13 @@ def run(root, cmu, multiview):
         check(root, mode, args + option, "k02_rgb.jpg", (1,))
     check(root, "obj", base + ["--kinect-ids", "1"], "Mesh export failed",
           blocked="seqmesh/000001.obj")
+    # The preprocessing worker is not joined yet when this export fails.
+    cloud = base + ["--kinect-ids", "1", "--end-frame", 3, "--save-point-cloud"]
+    check(root, "cloud", cloud, "Point cloud export failed", blocked="seqpc.ply")
+    # Only a textured run writes an atlas.
+    textured = [x for x in base if x != "--plain"]
+    check(root, "jpg", textured + ["--kinect-ids", "1"], "Mesh export failed",
+          blocked="seqmesh/000001.jpg")
 
     camera = dict(name="cam", width=64, height=64, fx=60, fy=60,
                   cx=32, cy=32, camera_to_world=identity)
