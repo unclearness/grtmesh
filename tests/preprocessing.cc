@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -98,12 +99,33 @@ void ProjectAndResolveOcclusion() {
   CheckBoth(source, expected, 8);
 }
 
+void ManyToOneProjection() {
+  auto source = MakeFrame();
+  source->color_calibration.intrinsics = {1.f, 1.f, 11.f, 11.f};
+  auto& depth = source->depth_calibration;
+  depth.width = 512;
+  depth.height = 424;
+  depth.intrinsics = {1024.f, 1024.f, 256.f, 212.f};
+  source->depth = cv::Mat1f(424, 512, 4.f);
+  source->depth(0, 0) = std::numeric_limits<float>::quiet_NaN();
+  source->depth(127, 35) = 1.f;
+
+  // All valid samples project within 0.25 px of (11,11), hence to
+  // cell (4,4). One row contributes the unique closest sample.
+  std::vector<float> expected(20 * 20, 0.f);
+  for (int y = 12; y <= 14; ++y) {
+    for (int x = 12; x <= 14; ++x) expected[y * 20 + x] = 1.f;
+  }
+  CheckBoth(source, expected, 8);
+}
+
 }  // namespace
 
 int main() {
   try {
     StridedDepthRemap();
     ProjectAndResolveOcclusion();
+    ManyToOneProjection();
     std::cout << "PASS: CPU and GPU depth preprocessing\n";
     return 0;
   } catch (const std::exception& e) {
