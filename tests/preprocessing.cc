@@ -130,17 +130,28 @@ void ManyToOneProjection() {
   depth.width = 512;
   depth.height = 424;
   depth.intrinsics = {1024.f, 1024.f, 256.f, 212.f};
-  source->depth = cv::Mat1f(424, 512, 4.f);
+  source->depth = cv::Mat1f(424, 512);
+  // Depth falls along the scan within each of four 106-row bands, so threads
+  // working on different bands keep replacing the minimum. Depths are distinct
+  // multiples of 2^-17, and the last sample of the top band is nearest.
+  const auto falling_depth = [](int y, int x) {
+    const int rank = 4 * (y % 106 * 512 + x) + 3 - y / 106;
+    return 4.f - static_cast<float>(rank) / (1 << 17);
+  };
+  for (int y = 0; y < 424; ++y) {
+    for (int x = 0; x < 512; ++x) source->depth(y, x) = falling_depth(y, x);
+  }
   source->depth(0, 0) = std::numeric_limits<float>::quiet_NaN();
-  source->depth(127, 35) = 1.f;
+  const float nearest = falling_depth(105, 511);
 
   // All valid samples project within 0.25 px of (11,11), hence to
-  // cell (4,4). One row contributes the unique closest sample.
+  // cell (4,4).
   std::vector<float> expected(20 * 20, 0.f);
   for (int y = 12; y <= 14; ++y) {
-    for (int x = 12; x <= 14; ++x) expected[y * 20 + x] = 1.f;
+    for (int x = 12; x <= 14; ++x) expected[y * 20 + x] = nearest;
   }
-  CheckBoth(source, expected, 8);
+  // A lost update is a matter of timing, so repeat.
+  CheckBoth(source, expected, 64);
 }
 
 }  // namespace
