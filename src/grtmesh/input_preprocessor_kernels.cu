@@ -69,7 +69,7 @@ __global__ void FillKernel(int* buffer, int n, int value) {
 
 // Same float operations, in the same order, as ProjectDepthToColor in
 // util.cc (no FMA contraction): x = (u - cx) * z / fx, p_c = t + R p_d,
-// u_c = round(x_c / z * fx_c * s + cx_c * s). Positive floats order like
+// u_c = round(x_c / z_c * fx_c * s + cx_c * s). Positive floats order like
 // their bit patterns, so atomicMin keeps the nearest surface.
 __global__ void ZBufferKernel(const float* __restrict__ depth, int width,
                               int height, DepthToColorParams p, int* zbuffer,
@@ -77,7 +77,7 @@ __global__ void ZBufferKernel(const float* __restrict__ depth, int width,
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= width * height) return;
   const float val = depth[i];
-  if (val < 1.17549435e-38f) return;  // FLT_MIN
+  if (!isfinite(val) || val < 1.17549435e-38f) return;  // FLT_MIN
   const int u = i % width, v = i / width;
   const float dx = __fdiv_rn(
       __fmul_rn(__fsub_rn(static_cast<float>(u), p.depth_cx), val), p.depth_fx);
@@ -92,14 +92,14 @@ __global__ void ZBufferKernel(const float* __restrict__ depth, int width,
     c[r] = __fadd_rn(p.translation[r], lin);
   }
   const float cz = c[2];
-  if (!(cz > 0.f)) return;
+  if (!(cz > 0.f) || !isfinite(cz)) return;
   const float cx = roundf(
-      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[0], val), p.color_fx), p.scale),
+      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[0], cz), p.color_fx), p.scale),
                 __fmul_rn(p.color_cx, p.scale)));
   const float cy = roundf(
-      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[1], val), p.color_fy), p.scale),
+      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[1], cz), p.color_fy), p.scale),
                 __fmul_rn(p.color_cy, p.scale)));
-  if (cy < 0 || zh - 1 < cy || cx < 0 || zw - 1 < cx) return;
+  if (!(cy >= 0 && cy < zh && cx >= 0 && cx < zw)) return;
   atomicMin(zbuffer + static_cast<int>(cy) * zw + static_cast<int>(cx),
             __float_as_int(cz));
 }

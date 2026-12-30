@@ -2,6 +2,7 @@
 #include "app/util.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -95,7 +96,7 @@ cv::Mat1f ProjectDepthToColor(const cv::Mat1f& depth,
   cv::Mat1f map_depth_f = cv::Mat1f::zeros(h, w);
 
   depth.forEach([&](const float& val, const int* yx) {
-    if (val < std::numeric_limits<float>::min()) {
+    if (!std::isfinite(val) || val < std::numeric_limits<float>::min()) {
       return;
     }
 
@@ -106,13 +107,15 @@ cv::Mat1f ProjectDepthToColor(const cv::Mat1f& depth,
 
     Eigen::Vector3f c_p = depth_to_color * d_p;
 
-    float c_z = c_p[2];
-    float c_x = std::round(c_p[0] / val * color_intrinsics.fx * r +
+    const float c_z = c_p[2];
+    if (!(c_z > 0.f) || !std::isfinite(c_z)) return;
+    // Perspective division must use Z in the target camera's frame.
+    float c_x = std::round(c_p[0] / c_z * color_intrinsics.fx * r +
                            color_intrinsics.cx * r);
-    float c_y = std::round(c_p[1] / val * color_intrinsics.fy * r +
+    float c_y = std::round(c_p[1] / c_z * color_intrinsics.fy * r +
                            color_intrinsics.cy * r);
 
-    if (c_y < 0 || h - 1 < c_y || c_x < 0 || w - 1 < c_x) {
+    if (!(c_y >= 0 && c_y < h && c_x >= 0 && c_x < w)) {
       return;
     }
 
