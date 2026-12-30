@@ -176,8 +176,11 @@ int main(int argc, char* argv[]) {
   std::vector<RgbdFramePtr> next_frames;
   {
     const auto first = dataset.Get(frames_to_process.front());
-    preprocessor.Init(first);
-    preprocessor.Run(first, frames);
+    if (!preprocessor.Init(first) || !preprocessor.Run(first, frames)) {
+      std::cerr << "Preprocessing failed for frame "
+                << frames_to_process.front() << '\n';
+      return 1;
+    }
   }
 
   Mesher mesher;
@@ -203,9 +206,11 @@ int main(int argc, char* argv[]) {
   for (size_t n = 0; n < frames_to_process.size(); ++n) {
     const uint32_t frame = frames_to_process[n];
     // Load and preprocess the next frame while this one is reconstructed.
+    bool next_ok = true;
     std::thread preprocess_thread([&]() {
       if (n + 1 < frames_to_process.size()) {
-        preprocessor.Run(dataset.Get(frames_to_process[n + 1]), next_frames);
+        next_ok = preprocessor.Run(dataset.Get(frames_to_process[n + 1]),
+                                   next_frames);
       }
     });
 
@@ -216,6 +221,11 @@ int main(int argc, char* argv[]) {
     const double all_time = watch.ElapsedMs();
 
     preprocess_thread.join();
+    if (!next_ok) {
+      std::cerr << "Preprocessing failed for frame " << frames_to_process[n + 1]
+                << '\n';
+      return 1;
+    }
     std::swap(frames, next_frames);
 
     if (save_mesh) {

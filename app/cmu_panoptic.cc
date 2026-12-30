@@ -316,9 +316,12 @@ int main(int argc, char* argv[]) {
     return 1;
   }
   std::vector<RgbdFramePtr> next_frames;
-  preprocess(first_source, next_frames, *next_device_slot, nullptr);
   std::vector<RgbdFramePtr> frames;
-  preprocess(first_source, frames, *device_slot, nullptr);
+  if (!preprocess(first_source, next_frames, *next_device_slot, nullptr) ||
+      !preprocess(first_source, frames, *device_slot, nullptr)) {
+    std::cerr << "Preprocessing failed for frame " << start << '\n';
+    return 1;
+  }
 
   VolumeParams volume_params;
   if (cli_volume_preset == "wide") {
@@ -404,11 +407,15 @@ int main(int argc, char* argv[]) {
     double e2e_time = -1;
     InputPreprocessor::Timing gpu_timing;
     std::thread preprocess_thread;
+    bool next_ok = true;
     if (cli_serial) {
       // Latency of one frame: preprocessing + reconstruction, back to back.
       const std::vector<SourceFramePtr> source = get_source(idx, decode_time);
       Stopwatch undistort;
-      preprocess(source, frames, *device_slot, &gpu_timing);
+      if (!preprocess(source, frames, *device_slot, &gpu_timing)) {
+        std::cerr << "Preprocessing failed for frame " << idx << '\n';
+        return 1;
+      }
       undistort_time = undistort.ElapsedMs();
       prepro_time = undistort_time;
     } else {
@@ -420,7 +427,8 @@ int main(int argc, char* argv[]) {
           const std::vector<SourceFramePtr> source =
               get_source(idx + stride, decode_time);
           Stopwatch undistort;
-          preprocess(source, next_frames, *next_device_slot, &gpu_timing);
+          next_ok =
+              preprocess(source, next_frames, *next_device_slot, &gpu_timing);
           undistort_time = undistort.ElapsedMs();
         }
         prepro_time = preprocessing.ElapsedMs();
@@ -441,6 +449,10 @@ int main(int argc, char* argv[]) {
 
     if (preprocess_thread.joinable()) {
       preprocess_thread.join();
+      if (!next_ok) {
+        std::cerr << "Preprocessing failed for frame " << idx + stride << '\n';
+        return 1;
+      }
       // Hand the preprocessed frames over without copying pixels.
       std::swap(frames, next_frames);
       std::swap(device_slot, next_device_slot);
