@@ -33,8 +33,8 @@ struct DepthToColorParams {
 void RemapColor(const uint8_t* src, uint8_t* dst, int width, int height,
                 RemapMaps maps, cudaStream_t stream);
 
-// Nearest-neighbor depth remap (cv::INTER_NEAREST, cv::BORDER_CONSTANT 0)
-// followed by depth > far_threshold -> 0.
+// Nearest-neighbor depth remap (integer coordinates are pixel centers, 0
+// outside the image) followed by depth > far_threshold -> 0.
 void RemapDepth(const float* src, float* dst, int width, int height,
                 RemapMaps maps, float far_threshold, cudaStream_t stream);
 

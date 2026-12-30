@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/depth_remap.h"
 #include "grtmesh/grtmesh.h"
 #include "opencv2/calib3d.hpp"
 #include "opencv2/imgcodecs.hpp"
@@ -334,8 +335,14 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
     cv::Mat1f d_undistorted;
     if (HasDistortion(cv_frame.depth_calibration)) {
       const UndistortMaps& depth_maps = maps_.at(cv_frame.depth_calibration);
-      cv::remap(cv_frame.depth, d_undistorted, depth_maps.map1, depth_maps.map2,
-                cv::INTER_NEAREST, cv::BORDER_CONSTANT, cv::Scalar());
+      const cv::Mat1f& depth = cv_frame.depth;
+      CV_Assert(depth.isContinuous() && depth.size() == depth_maps.map1.size());
+      CV_Assert(depth_maps.map1.isContinuous() &&
+                depth_maps.map2.isContinuous());
+      d_undistorted.create(depth.size());
+      RemapDepthNearest(depth.ptr<float>(), d_undistorted.ptr<float>(),
+                        depth.cols, depth.rows, depth_maps.map1.ptr<int16_t>(),
+                        depth_maps.map2.ptr<uint16_t>());
     } else {
       d_undistorted = cv_frame.depth.clone();
     }

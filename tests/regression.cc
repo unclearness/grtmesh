@@ -12,7 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include "app/depth_remap.h"
 #include "grtmesh/grtmesh.h"
+#include "grtmesh/input_preprocessor_kernels.cuh"
 #include "grtmesh/tex/color_correction_internal.h"
 #include "grtmesh/tex/view_selection.cuh"
 
@@ -454,10 +456,63 @@ void InputPreprocessorPassThrough() {
           "device run sets sizes, not pixels");
 }
 
+// The nearest-neighbor depth remap against the nearest source pixel computed
+// from the float map (integer coordinates are pixel centers, .5 rounds up).
+// The offsets stay on their side of .5 after the maps' 1/32 px quantization.
+void DepthRemapReadsNearestPixel() {
+  constexpr int kW = 64, kH = 48;
+  constexpr int kN = 11;
+  const double offsets[kN] = {-0.53, -0.5, -0.47, -0.25, 0.,  0.25,
+                              0.47,  0.5,  0.53,  1.47,  1.53};
+  std::vector<float> depth(kW * kH);
+  for (size_t i = 0; i < depth.size(); ++i) {
+    depth[i] = i % 7 == 3 ? 0.f : 1.f + i;  // distinct values, some invalid
+  }
+  std::vector<short2> map1(depth.size());
+  std::vector<int16_t> map_xy(depth.size() * 2);
+  std::vector<uint16_t> map2(depth.size());
+  std::vector<float> expected(depth.size());
+  for (int y = 0; y < kH; ++y) {
+    for (int x = 0; x < kW; ++x) {
+      // Every pair of offsets occurs, and every offset on each border.
+      const double u = x + offsets[(x + 2 * y) % kN];
+      const double v = y + offsets[(3 * x + y) % kN];
+      const int i = y * kW + x;
+      const int iu = static_cast<int>(std::lrint(u * 32));
+      const int iv = static_cast<int>(std::lrint(v * 32));
+      map1[i].x = map_xy[2 * i] = static_cast<int16_t>(iu >> 5);
+      map1[i].y = map_xy[2 * i + 1] = static_cast<int16_t>(iv >> 5);
+      map2[i] = static_cast<uint16_t>((iv & 31) * 32 + (iu & 31));
+      const int sx = static_cast<int>(std::floor(u + 0.5));
+      const int sy = static_cast<int>(std::floor(v + 0.5));
+      expected[i] =
+          sx >= 0 && sx < kW && sy >= 0 && sy < kH ? depth[sy * kW + sx] : 0.f;
+    }
+  }
+
+  DeviceData<float> src(depth), dst(std::vector<float>(depth.size(), -1.f));
+  DeviceData<short2> device_map1(map1);
+  DeviceData<uint16_t> device_map2(map2);
+  grtmesh::preprocess_kernels::RemapDepth(src.ptr, dst.ptr, kW, kH,
+                                          {device_map1.ptr, device_map2.ptr},
+                                          1e6f, nullptr);
+  std::vector<float> gpu(depth.size());
+  Require(cudaMemcpy(gpu.data(), dst.ptr, gpu.size() * sizeof(float),
+                     cudaMemcpyDeviceToHost) == cudaSuccess,
+          "download remapped depth");
+  Require(gpu == expected, "GPU depth remap must read the nearest pixel");
+
+  std::vector<float> cpu(depth.size(), -1.f);
+  grtmesh::app::RemapDepthNearest(depth.data(), cpu.data(), kW, kH,
+                                  map_xy.data(), map2.data());
+  Require(cpu == expected, "CPU depth remap must read the nearest pixel");
+}
+
 int main() {
   try {
     UndistortMapsMatchOpenCv();
     InputPreprocessorPassThrough();
+    DepthRemapReadsNearestPixel();
     AllocationFailureRecovery();
     RetainedCorrectionModesAndLayouts();
     ContextIsolation();
@@ -465,8 +520,9 @@ int main() {
     RetainedAtlasAndMesherSwitch();
     PlainTexturedTransition();
     std::cout << "PASS: undistortion maps = OpenCV, input preprocessing, "
-                 "context isolation, EMA reset, retained atlas, "
-                 "interleaved Meshers, plain/textured transitions\n";
+                 "nearest depth remap, context isolation, EMA reset, "
+                 "retained atlas, interleaved Meshers, "
+                 "plain/textured transitions\n";
     return 0;
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << '\n';

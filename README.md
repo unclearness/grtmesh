@@ -441,7 +441,9 @@ for (;;) {
 ```
 
 The maps equal `cv::initUndistortRectifyMap(..., CV_16SC2)` of OpenCV 4.x's
-AVX2 path entry for entry, so the result matches the OpenCV CPU path.
+AVX2 path entry for entry, and the result matches the apps' CPU path. Depth is
+sampled at the nearest source pixel in both; `cv::remap` with `INTER_NEAREST`
+is not used because OpenCV 4.x rounds these maps to the wrong neighbor.
 `preprocessor.Run(sensor, frames)` downloads the images into `frames`
 instead.
 

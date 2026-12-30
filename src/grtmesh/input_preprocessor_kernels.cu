@@ -51,8 +51,10 @@ __global__ void RemapColorKernel(const uint8_t* __restrict__ src,
   }
 }
 
-// cv::remap INTER_NEAREST with CV_16SC2 + CV_16UC1 maps: OpenCV adds
-// NNDeltaTab_i (1 when the sub-pixel index is below one half) to map1.
+// Nearest source pixel of the CV_16SC2 + CV_16UC1 maps: integer coordinates
+// are pixel centers, so a sub-pixel index of at least one half (16 / 32)
+// selects the next pixel. OpenCV 4.x's cv::remap INTER_NEAREST does the
+// opposite with these maps (NNDeltaTab_i) and is not reproduced here.
 __global__ void RemapDepthKernel(const float* __restrict__ src,
                                  float* __restrict__ dst, int width, int height,
                                  const short2* __restrict__ map1,
@@ -66,8 +68,8 @@ __global__ void RemapDepthKernel(const float* __restrict__ src,
   } else {
     const short2 xy = map1[i];
     const int a = map2[i] & 1023;
-    const int sx = xy.x + ((a & 31) < 16 ? 1 : 0);
-    const int sy = xy.y + ((a >> 5) < 16 ? 1 : 0);
+    const int sx = xy.x + ((a & 31) >= 16 ? 1 : 0);
+    const int sy = xy.y + ((a >> 5) >= 16 ? 1 : 0);
     v = (static_cast<unsigned>(sx) < static_cast<unsigned>(width) &&
          static_cast<unsigned>(sy) < static_cast<unsigned>(height))
             ? src[sy * width + sx]
