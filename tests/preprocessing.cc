@@ -76,6 +76,30 @@ void StridedDepthRemap() {
   Require(!cpu.Run({source}, frames), "reject depth size mismatch");
 }
 
+void ReuseFrameBuffers() {
+  auto source = MakeFrame();
+  cv::Mat3b color(20, 22, cv::Vec3b(99, 99, 99));
+  source->color = color(cv::Rect(1, 0, 20, 20));
+  grtmesh::app::UndistortPreprocessor cpu;
+  cpu.options.depth_far_threshold = 5.f;
+  Require(cpu.Init({source}), "CPU init");
+  std::vector<grtmesh::RgbdFramePtr> frames;
+  for (int value : {5, 6}) {
+    source->color.setTo(cv::Scalar::all(value));
+    source->depth.setTo(value);
+    Require(cpu.Run({source}, frames), "CPU pass-through");
+    const auto& frame = *frames[0];
+    for (size_t i = 0; i < frame.color.size(); ++i) {
+      Require(frame.color.data()[i] == value, "strided color copy");
+    }
+    for (size_t i = 0; i < frame.depth.size(); ++i) {
+      const float z = value > 5 ? 0.f : 5.f;
+      Require(frame.depth.data()[i] == z && frame.depth_in_color.data()[i] == z,
+              "replace all output pixels on reuse");
+    }
+  }
+}
+
 void ProjectAndResolveOcclusion() {
   auto source = MakeFrame();
   source->depth_to_color.translation().z() = -1.f;
@@ -124,6 +148,7 @@ void ManyToOneProjection() {
 int main() {
   try {
     StridedDepthRemap();
+    ReuseFrameBuffers();
     ProjectAndResolveOcclusion();
     ManyToOneProjection();
     std::cout << "PASS: CPU and GPU depth preprocessing\n";

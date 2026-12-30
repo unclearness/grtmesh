@@ -84,16 +84,26 @@ cv::Mat1f ReadDepthMeters(const fs::path& p, float depth_scale) {
   return df;
 }
 
+// Reuse the frame's storage across runs. OpenCV writes the final pixels
+// directly into these buffers.
+template <class Image>
+void EnsureSize(Image& image, const grtmesh::CameraCalibration& camera) {
+  if (image.empty() || image.width != camera.width ||
+      image.height != camera.height) {
+    image = Image::Create(camera.width, camera.height);
+  }
+}
+
 // Depth reprojected into the color image: a z-buffer at `scale` of the color
 // size, then nearest-neighbor upsampling to the color size.
-cv::Mat1f ProjectDepthToColor(const cv::Mat1f& depth,
-                              const CameraIntrinsics& depth_intrinsics,
-                              const CameraIntrinsics& color_intrinsics,
-                              const Eigen::Affine3f& depth_to_color,
-                              const cv::Size& color_size, float scale) {
+void ProjectDepthToColor(const cv::Mat1f& depth,
+                         const CameraIntrinsics& depth_intrinsics,
+                         const CameraIntrinsics& color_intrinsics,
+                         const Eigen::Affine3f& depth_to_color,
+                         cv::Mat1f& registered_depth, float scale) {
   const float r = scale;
-  const int h = static_cast<int>(color_size.height * r);
-  const int w = static_cast<int>(color_size.width * r);
+  const int h = static_cast<int>(registered_depth.rows * r);
+  const int w = static_cast<int>(registered_depth.cols * r);
   cv::Mat1f map_depth_f = cv::Mat1f::zeros(h, w);
 
   depth.forEach([&](const float& val, const int* yx) {
@@ -132,11 +142,8 @@ cv::Mat1f ProjectDepthToColor(const cv::Mat1f& depth,
     }
   });
 
-  if (r != 1.f) {
-    cv::resize(map_depth_f.clone(), map_depth_f, color_size, 0.0, 0.0,
-               cv::InterpolationFlags::INTER_NEAREST);
-  }
-  return map_depth_f;
+  cv::resize(map_depth_f, registered_depth, registered_depth.size(), 0.0, 0.0,
+             cv::INTER_NEAREST);
 }
 
 }  // namespace
@@ -346,58 +353,45 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
     frame.depth_intrinsics = cv_frame.depth_calibration.intrinsics;
     frame.depth_to_world = cv_frame.depth_to_world;
 
-    // Cameras without lens distortion are used as they are.
-    cv::Mat3b c_undistorted;
+    EnsureSize(frame.color, cv_frame.color_calibration);
+    EnsureSize(frame.depth, cv_frame.depth_calibration);
+    EnsureSize(frame.depth_in_color, cv_frame.color_calibration);
+    cv::Mat c_undistorted(cv_frame.color.size(), CV_8UC3, frame.color.data());
     if (HasDistortion(cv_frame.color_calibration)) {
       const UndistortMaps& color_maps =
           color_maps_.at(cv_frame.color_calibration);
       cv::remap(cv_frame.color, c_undistorted, color_maps.map1, color_maps.map2,
                 cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar());
     } else {
-      c_undistorted = cv_frame.color.isContinuous() ? cv_frame.color
-                                                    : cv_frame.color.clone();
+      cv_frame.color.copyTo(c_undistorted);
     }
 
-    cv::Mat1f d_undistorted;
-    if (HasDistortion(cv_frame.depth_calibration)) {
-      const auto& indices = depth_indices_.at(cv_frame.depth_calibration);
-      const cv::Mat1f depth = cv_frame.depth.isContinuous()
-                                  ? cv_frame.depth
-                                  : cv_frame.depth.clone();
-      d_undistorted.create(depth.size());
-      const float* src = depth.ptr<float>();
-      float* dst = d_undistorted.ptr<float>();
-      for (size_t i = 0; i < indices.size(); ++i) {
-        const int32_t index = indices[i];
-        dst[i] = index >= 0 ? src[index] : 0.f;
-      }
-    } else {
-      d_undistorted = cv_frame.depth.clone();
+    const cv::Mat1f depth =
+        cv_frame.depth.isContinuous() ? cv_frame.depth : cv_frame.depth.clone();
+    const auto it = depth_indices_.find(cv_frame.depth_calibration);
+    const int32_t* indices =
+        it == depth_indices_.end() ? nullptr : it->second.data();
+    const float* src = depth.ptr<float>();
+    float* dst = frame.depth.data();
+    for (size_t i = 0; i < frame.depth.size(); ++i) {
+      const int32_t index = indices ? indices[i] : static_cast<int32_t>(i);
+      const float z = index >= 0 ? src[index] : 0.f;
+      dst[i] = z > options.depth_far_threshold ? 0.f : z;
     }
-    d_undistorted.forEach([&](float& val, const int* yx) {
-      (void)yx;
-      if (val > options.depth_far_threshold) {
-        val = 0;
-      }
-    });
-
-    CopyFromMat(c_undistorted, frame.color);
-    CopyFromMat(d_undistorted, frame.depth);
 
     // Depth registered to the color camera (same calibration and pose) is
     // already the depth in color; otherwise reproject it.
     if (cv_frame.depth_calibration == cv_frame.color_calibration &&
         cv_frame.depth_to_color.matrix() == Eigen::Matrix4f::Identity()) {
-      CopyFromMat(d_undistorted, frame.depth_in_color);
+      std::copy_n(dst, frame.depth.size(), frame.depth_in_color.data());
       continue;
     }
-    const cv::Mat1f depth_in_color = ProjectDepthToColor(
-        d_undistorted, frame.depth_intrinsics, frame.color_intrinsics,
-        cv_frame.depth_to_color,
-        cv::Size(static_cast<int>(cv_frame.color_calibration.width),
-                 static_cast<int>(cv_frame.color_calibration.height)),
-        kDepthInColorScale);
-    CopyFromMat(depth_in_color, frame.depth_in_color);
+    const cv::Mat1f d_undistorted(depth.rows, depth.cols, dst);
+    cv::Mat1f registered_depth(cv_frame.color.rows, cv_frame.color.cols,
+                               frame.depth_in_color.data());
+    ProjectDepthToColor(d_undistorted, frame.depth_intrinsics,
+                        frame.color_intrinsics, cv_frame.depth_to_color,
+                        registered_depth, kDepthInColorScale);
   }
   return true;
 }
