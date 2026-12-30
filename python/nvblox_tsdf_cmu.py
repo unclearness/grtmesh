@@ -16,6 +16,11 @@ from nvblox_torch.mapper import Mapper
 from nvblox_torch.mapper_params import MapperParams, ProjectiveIntegratorParams
 from nvblox_torch.sensor import Sensor
 
+if __package__:
+    from .panoptic_meta import find_paths_in_frame
+else:
+    from panoptic_meta import find_paths_in_frame
+
 
 # ----------------------------
 # Panoptic export IO
@@ -80,43 +85,6 @@ def read_depth_u16_mm(path: Path) -> np.ndarray:
     if d.dtype != np.uint16 or d.ndim != 2:
         raise ValueError(f"Depth must be uint16 single-channel png: {path} got {d.dtype} shape={d.shape}")
     return d  # uint16 mm, 0 invalid
-
-
-def find_paths_in_frame(frame_dir: Path, kid: int) -> tuple[Path, Path]:
-    """
-    panoptic_export naming (your pipeline):
-      k00_rgb.jpg, k00_depth.png
-    Keep robust matching like official examples (glob) but do not change dataset layout.
-    """
-    kid2 = f"{kid:02d}"
-    # Preferred exact names
-    candidates = [
-        (frame_dir / f"k{kid2}_rgb.jpg", frame_dir / f"k{kid2}_depth.png"),
-        (frame_dir / f"k{kid2}_rgb.png", frame_dir / f"k{kid2}_depth.png"),
-        (frame_dir / f"k{kid2}.rgb.jpg", frame_dir / f"k{kid2}.depth.png"),
-    ]
-    for c, d in candidates:
-        if c.exists() and d.exists():
-            return c, d
-
-    # Fallback glob (robust)
-    color_hits = sorted(
-        list(frame_dir.glob(f"*k{kid2}*rgb*.jpg"))
-        + list(frame_dir.glob(f"*k{kid2}*rgb*.png"))
-        + list(frame_dir.glob(f"*k{kid2}*color*.jpg"))
-        + list(frame_dir.glob(f"*k{kid2}*color*.png"))
-    )
-    depth_hits = sorted(
-        list(frame_dir.glob(f"*k{kid2}*depth*.png"))
-        + list(frame_dir.glob(f"*k{kid2}*depth*.tif"))
-    )
-    if not color_hits or not depth_hits:
-        raise FileNotFoundError(
-            f"Could not find rgb/depth for k{kid2} in {frame_dir}\n"
-            f"  color hits: {color_hits}\n"
-            f"  depth hits: {depth_hits}"
-        )
-    return color_hits[0], depth_hits[0]
 
 
 def load_panoptic_kcalibration(calib_json_path: Path, kinects: list[int]) -> list[CamCalib]:

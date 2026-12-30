@@ -112,8 +112,10 @@ nlohmann/json is used by the applications to load camera intrinsics, lens
 distortion and poses from Panoptic `kcalibration_*.json` and from the
 `cameras.json` of the generic multi-view RGB-D layout. The per-frame
 `meta.json` written by the Panoptic exporter records synchronization and
-selected image paths; the C++ loader reads the RGB/depth images directly. The
-`grtmesh` library has no JSON dependency.
+the selected images. When present, it must contain one successful pick per
+requested Kinect. The loader checks these records before decoding, even
+if old image files still exist. Legacy exports without metadata still use
+the image files directly. The `grtmesh` library has no JSON dependency.
 
 ## Data
 
@@ -335,6 +337,7 @@ Every requested frame must contain both images for every selected Kinect.
 The default selects every Kinect in the calibration, so for an export with
 fewer Kinects (e.g. after `panoptic_download.py --num_kinects N`) choose them
 with `--kinect-ids` or `NUM_KINECTS`.
+
 To omit a known gap, pass `--skip-frames 1390-1396`. This excludes whole
 HD frames, including both endpoints, for all selected cameras. The flag
 can be repeated. It applies after the requested range and stride, without
@@ -501,6 +504,8 @@ With `GRTMESH_BUILD_APPS=ON`, CTest also checks CPU and CUDA preprocessing
 against analytically projected depth samples, including strided CPU input.
 When a Python 3 interpreter is available, CTest also exercises both apps
 with missing cameras, an empty range and blocked output paths.
+Run `uv run python tests/test_panoptic_prepare.py` to test the Python
+exporter's handling of rejected pairs, interrupted writes and stale images.
 
 `app/mesh_io.cc` (`grtmesh::app::SaveAsObj`) shows how to write the result as OBJ +
 MTL + JPG.

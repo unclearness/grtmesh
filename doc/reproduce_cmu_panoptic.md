@@ -50,6 +50,18 @@ Three steps, each also available alone through `--steps`:
 3. `gt`: undistorted color of the held-out Kinects 1,3,5,7,9 for HD frames
    400-699 (`kKK_rgb.jpg.undist.jpg`), the ground truth of step 6.
 
+Re-exporting a frame replaces its sync record. Each requested Kinect's cached
+undistorted RGB is invalidated. Run `gt` again after an export-only refresh.
+Rejected pairs lose both generated images, and an interrupted export leaves
+no accepted picks for that frame. Export all cameras needed for a given
+frame together. A later subset export leaves the other cameras' files alone
+but they are no longer listed as valid in `meta.json`. Keep the sync records
+with the images. Legacy directories without these records cannot distinguish
+an older image from a current one.
+Finish preparing a sequence before starting reconstruction or evaluation.
+When replacing a source video, use `--overwrite` to re-extract its frames.
+This also removes obsolete numbered JPEGs beyond the new video length.
+
 The paper uses HD frames 400-699 (held-out evaluation) and 400-2399 (runtime,
 free-view videos); `--hd_start 400 --hd_end 2400` is enough. Frame numbers on
 the `cmu_panoptic` command line are HD frame numbers. The outputs are
