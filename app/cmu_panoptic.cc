@@ -239,7 +239,8 @@ int main(int argc, char* argv[]) try {
   // Timestamp used for the per-run timing log name
   ss << std::put_time(std::localtime(&now_c), "%Y%m%d_%H%M%S");
 
-  std::ofstream outputfile(out_dir + ss.str() + ".csv");
+  const std::string timing_path = out_dir + ss.str() + ".csv";
+  std::ofstream outputfile(timing_path);
   outputfile << "frame,all,host2device,tsdf,mc,denoise,texture,device2host,"
                 "misc,texture_only,inpaint,cc_added_ms,cc_seam_before,cc_seam_"
                 "after,gpu_mem_used_mb,pipeline_wall_ms,preprocess_ms,vertices,"
@@ -253,6 +254,10 @@ int main(int argc, char* argv[]) try {
                 "cc_atlas_upload_ms,cc_atlas_download_ms,"
                 "atlas_final_download_ms"
              << std::endl;
+  if (!outputfile) {
+    std::cerr << "Cannot write timing file " << timing_path << '\n';
+    return 1;
+  }
 
   for (int64_t idx = start; idx < end; idx += cli_frame_stride) {
     if (!dataset.Has(static_cast<uint32_t>(idx))) {
@@ -312,14 +317,18 @@ int main(int argc, char* argv[]) try {
   InputPreprocessor::DeviceFrames device_slots[2];
   InputPreprocessor::DeviceFrames* device_slot = &device_slots[0];
   InputPreprocessor::DeviceFrames* next_device_slot = &device_slots[1];
+  // Point cloud export needs host depth pixels. Only download them when
+  // requested. The normal GPU path keeps the images on the device.
+  const bool device_only = cli_gpu_preprocess && !cli_save_point_cloud;
   auto preprocess = [&](const std::vector<SourceFramePtr>& source,
                         std::vector<RgbdFramePtr>& out,
                         InputPreprocessor::DeviceFrames& device,
                         InputPreprocessor::Timing* timing) {
     if (!cli_gpu_preprocess) return cpu_preprocessor.Run(source, out);
     gpu_preprocessor.options.staging_threads = preprocess_thread_count;
-    const bool ok =
-        gpu_preprocessor.Run(grtmesh::app::ToSensorFrames(source), out, device);
+    const auto sensors = grtmesh::app::ToSensorFrames(source);
+    const bool ok = device_only ? gpu_preprocessor.Run(sensors, out, device)
+                                : gpu_preprocessor.Run(sensors, out);
     if (timing != nullptr) *timing = gpu_preprocessor.last_timing();
     return ok;
   };
@@ -378,7 +387,10 @@ int main(int argc, char* argv[]) try {
   size_t gpu_free_before_init = 0, gpu_total = 0;
   cudaMemGetInfo(&gpu_free_before_init, &gpu_total);
   Mesher mesher;
-  mesher.Init(volume_params, frames);
+  if (!mesher.Init(volume_params, frames)) {
+    std::cerr << "Mesher initialization failed for frame " << start << '\n';
+    return 1;
+  }
   {
     size_t gpu_free_after_init = 0, gpu_total2 = 0;
     cudaMemGetInfo(&gpu_free_after_init, &gpu_total2);
@@ -428,8 +440,8 @@ int main(int argc, char* argv[]) try {
     double prepro_time = 0, decode_time = 0, undistort_time = 0;
     double e2e_time = -1;
     InputPreprocessor::Timing gpu_timing;
-    std::thread preprocess_thread;
     bool next_ok = true;
+    std::jthread preprocess_thread;
     if (cli_serial) {
       // Latency of one frame: preprocessing + reconstruction, back to back.
       const auto step = [&]() {
@@ -447,7 +459,7 @@ int main(int argc, char* argv[]) try {
     } else {
       // Preprocess the next frame on another thread while this one is
       // reconstructed (decode/undistort times are those of the next frame).
-      preprocess_thread = std::thread([&]() {
+      preprocess_thread = std::jthread([&]() {
         Stopwatch preprocessing;
         if (frame + stride < end) {
           const auto step = [&]() {
@@ -465,16 +477,16 @@ int main(int argc, char* argv[]) try {
       });
     }
 
-    if (cli_save_point_cloud) {
-      SavePointCloud(out_dir + "pc.ply", frames);
+    if (cli_save_point_cloud && !SavePointCloud(out_dir + "pc.ply", frames)) {
+      std::cerr << "Point cloud export failed for frame " << idx << '\n';
+      return 1;
     }
 
     FrameReport report;
     Stopwatch watch;
     const grtmesh::DeviceRgbdBatch device_images = device_slot->batch();
-    const bool ok =
-        mesher.Process(frames, params, mesh, &report,
-                       cli_gpu_preprocess ? &device_images : nullptr);
+    const bool ok = mesher.Process(frames, params, mesh, &report,
+                                   device_only ? &device_images : nullptr);
     const double all_time = watch.ElapsedMs();
     if (cli_serial) e2e_time = undistort_time + all_time;
 
@@ -491,8 +503,10 @@ int main(int argc, char* argv[]) try {
       return 1;
     }
 
-    if (cli_save_mesh) {
-      SaveAsObj(out_dir + "mesh/" + Zfill(idx, 6) + ".obj", mesh);
+    if (cli_save_mesh &&
+        !SaveAsObj(out_dir + "mesh/" + Zfill(idx, 6) + ".obj", mesh)) {
+      std::cerr << "Mesh export failed for frame " << idx << '\n';
+      return 1;
     }
 
     const grtmesh::StageTimings& t = report.timings;
@@ -538,6 +552,10 @@ int main(int argc, char* argv[]) try {
                << report.detailed.atlas_device_assemble_ms << ","
                << cc.atlas_upload_ms << "," << cc.atlas_download_ms << ","
                << report.detailed.atlas_final_download_ms << std::endl;
+    if (!outputfile) {
+      std::cerr << "Cannot write timing file " << timing_path << '\n';
+      return 1;
+    }
 
     // Stop only after this frame's mesh and timings are saved.
     if (!next_ok) {
