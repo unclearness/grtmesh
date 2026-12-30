@@ -56,8 +56,8 @@ using grtmesh::kDepthInColorScale;
 
 // Fixed-point undistortion maps of `calibration` built by OpenCV
 // (cv::initUndistortRectifyMap with CV_16SC2: map1 integer pixel, map2
-// sub-pixel index; the intrinsics are kept). The CPU reference path uses
-// them; grtmesh::BuildUndistortMaps reproduces them without OpenCV.
+// sub-pixel index; the intrinsics are kept). The CPU reference uses them for
+// color. Depth uses grtmesh::BuildDepthUndistortMap on both paths.
 void BuildOpenCvUndistortMaps(const CameraCalibration& calibration,
                               cv::Mat& map1, cv::Mat& map2);
 
@@ -135,7 +135,10 @@ class UndistortPreprocessor {
     cv::Mat map2;
   };
   std::unordered_map<CameraCalibration, UndistortMaps, CameraCalibrationHash>
-      maps_;
+      color_maps_;
+  std::unordered_map<CameraCalibration, std::vector<int32_t>,
+                     CameraCalibrationHash>
+      depth_indices_;
 };
 
 // Applies the color-correction environment variables to `config`:

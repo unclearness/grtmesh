@@ -197,7 +197,6 @@ if(GRTMESH_BUILD_APPS)
   add_library(grtmesh_app_common STATIC
     app/util.h
     app/util.cc
-    app/depth_remap.h
     app/panoptic_dataset.h
     app/panoptic_dataset.cc
     app/rgbd_sequence_dataset.h
@@ -234,8 +233,7 @@ option(GRTMESH_BUILD_TESTS "Build CUDA regression tests" OFF)
 if(GRTMESH_BUILD_TESTS)
   enable_testing()
   add_executable(grtmesh_regression tests/regression.cc)
-  target_include_directories(grtmesh_regression PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_include_directories(grtmesh_regression PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(grtmesh_regression PRIVATE grtmesh)
   add_test(NAME grtmesh_regression COMMAND grtmesh_regression)
 endif()

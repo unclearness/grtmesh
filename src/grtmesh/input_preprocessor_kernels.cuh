@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // CUDA kernels of InputPreprocessor. They reproduce the CPU reference of the
-// sample apps (OpenCV remap with CV_16SC2 fixed-point maps, the
+// sample apps (bilinear color, nearest depth, the
 // far-depth cut and the depth-to-color z-buffer) operation for operation, so
 // the two paths give the same images.
 #ifndef GRTMESH_SRC_GRTMESH_INPUT_PREPROCESSOR_KERNELS_CUH_
@@ -12,7 +12,7 @@
 
 namespace grtmesh::preprocess_kernels {
 
-// Fixed-point undistortion map as built by cv::initUndistortRectifyMap with
+// Fixed-point color map as built by cv::initUndistortRectifyMap with
 // CV_16SC2: integer source pixel (map1) and 5-bit sub-pixel index (map2,
 // fy * 32 + fx). Null maps mean the camera has no lens distortion.
 struct RemapMaps {
@@ -33,10 +33,11 @@ struct DepthToColorParams {
 void RemapColor(const uint8_t* src, uint8_t* dst, int width, int height,
                 RemapMaps maps, cudaStream_t stream);
 
-// Nearest-neighbor depth remap (integer coordinates are pixel centers, 0
-// outside the image) followed by depth > far_threshold -> 0.
+// BuildDepthUndistortMap indices (-1 outside the image), or nullptr for
+// undistorted input. Depth beyond far_threshold is set to zero.
 void RemapDepth(const float* src, float* dst, int width, int height,
-                RemapMaps maps, float far_threshold, cudaStream_t stream);
+                const int32_t* indices, float far_threshold,
+                cudaStream_t stream);
 
 // Depth reprojected into the color image: a z-buffer of zbuffer_width x
 // zbuffer_height (scale x the color size) upsampled with nearest neighbor to

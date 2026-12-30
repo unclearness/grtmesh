@@ -51,30 +51,14 @@ __global__ void RemapColorKernel(const uint8_t* __restrict__ src,
   }
 }
 
-// Nearest source pixel of the CV_16SC2 + CV_16UC1 maps: integer coordinates
-// are pixel centers, so a sub-pixel index of at least one half (16 / 32)
-// selects the next pixel. OpenCV 4.x's cv::remap INTER_NEAREST does the
-// opposite with these maps (NNDeltaTab_i) and is not reproduced here.
 __global__ void RemapDepthKernel(const float* __restrict__ src,
                                  float* __restrict__ dst, int width, int height,
-                                 const short2* __restrict__ map1,
-                                 const uint16_t* __restrict__ map2,
+                                 const int32_t* __restrict__ indices,
                                  float far_threshold) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= width * height) return;
-  float v;
-  if (map1 == nullptr) {
-    v = src[i];
-  } else {
-    const short2 xy = map1[i];
-    const int a = map2[i] & 1023;
-    const int sx = xy.x + ((a & 31) >= 16 ? 1 : 0);
-    const int sy = xy.y + ((a >> 5) >= 16 ? 1 : 0);
-    v = (static_cast<unsigned>(sx) < static_cast<unsigned>(width) &&
-         static_cast<unsigned>(sy) < static_cast<unsigned>(height))
-            ? src[sy * width + sx]
-            : 0.f;
-  }
+  const int index = indices ? indices[i] : i;
+  const float v = index >= 0 ? src[index] : 0.f;
   dst[i] = v > far_threshold ? 0.f : v;
 }
 
@@ -139,9 +123,10 @@ void RemapColor(const uint8_t* src, uint8_t* dst, int width, int height,
 }
 
 void RemapDepth(const float* src, float* dst, int width, int height,
-                RemapMaps maps, float far_threshold, cudaStream_t stream) {
+                const int32_t* indices, float far_threshold,
+                cudaStream_t stream) {
   RemapDepthKernel<<<Blocks(width * height), kThreads, 0, stream>>>(
-      src, dst, width, height, maps.map1, maps.map2, far_threshold);
+      src, dst, width, height, indices, far_threshold);
 }
 
 void ProjectDepthToColor(const float* depth, int depth_width, int depth_height,

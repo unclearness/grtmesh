@@ -98,7 +98,7 @@ void SetSize(ImageT& image, uint32_t width, uint32_t height) {
   image.height = height;
 }
 
-// Fixed-point maps of one calibration on the device (empty without lens
+// Fixed-point color maps of one calibration on the device (empty without lens
 // distortion).
 struct DeviceMaps {
   DeviceArray<short2> map1;
@@ -156,7 +156,8 @@ class InputPreprocessor::Impl {
   struct Camera {
     CameraCalibration color_calibration, depth_calibration;
     kernels::DepthToColorParams params{};
-    DeviceMaps color_maps, depth_maps;
+    DeviceMaps color_maps;
+    DeviceArray<int32_t> depth_indices;
     DeviceArray<int> zbuffer;
   };
 
@@ -224,9 +225,15 @@ class InputPreprocessor::Impl {
                   << std::endl;
         return false;
       }
-      if (!c.color_maps.Build(c.color_calibration) ||
-          !c.depth_maps.Build(c.depth_calibration)) {
-        return false;
+      if (!c.color_maps.Build(c.color_calibration)) return false;
+      if (HasDistortion(c.depth_calibration)) {
+        std::vector<int32_t> indices;
+        BuildDepthUndistortMap(c.depth_calibration, indices);
+        if (!c.depth_indices.Allocate(indices.size()) ||
+            !c.depth_indices.Upload(indices.data(),
+                                    sizeof(int32_t) * indices.size())) {
+          return false;
+        }
       }
       if (!registered_) {
         if (!c.zbuffer.Allocate(static_cast<size_t>(zw_) * zh_)) return false;
@@ -326,8 +333,8 @@ class InputPreprocessor::Impl {
                           out.color.get() + ColorBytes() * k, cw_, ch_,
                           c.color_maps.Get(), stream_);
       kernels::RemapDepth(in_depth_->get() + DepthPixels() * k, depth_k, dw_,
-                          dh_, c.depth_maps.Get(), options.depth_far_threshold,
-                          stream_);
+                          dh_, c.depth_indices.get(),
+                          options.depth_far_threshold, stream_);
       if (!registered_) {
         kernels::ProjectDepthToColor(
             depth_k, dw_, dh_, c.params, c.zbuffer.get(), zw_, zh_,

@@ -16,7 +16,6 @@
 #include <utility>
 #include <vector>
 
-#include "app/depth_remap.h"
 #include "grtmesh/grtmesh.h"
 #include "opencv2/calib3d.hpp"
 #include "opencv2/imgcodecs.hpp"
@@ -284,17 +283,18 @@ std::vector<SourceFramePtr> MultiViewDataset::Get(uint32_t frame) const {
 // -----------------------------
 bool UndistortPreprocessor::Init(
     const std::vector<SourceFramePtr>& init_frames) {
-  maps_.clear();
+  color_maps_.clear();
+  depth_indices_.clear();
 
   for (const auto& frame : init_frames) {
-    for (const CameraCalibration& calibration :
-         {frame->depth_calibration, frame->color_calibration}) {
-      if (maps_.count(calibration) != 0 || !HasDistortion(calibration)) {
-        continue;
-      }
-      UndistortMaps maps;
-      BuildOpenCvUndistortMaps(calibration, maps.map1, maps.map2);
-      maps_[calibration] = maps;
+    const auto& color = frame->color_calibration;
+    if (HasDistortion(color) && !color_maps_.contains(color)) {
+      auto& maps = color_maps_[color];
+      BuildOpenCvUndistortMaps(color, maps.map1, maps.map2);
+    }
+    const auto& depth = frame->depth_calibration;
+    if (HasDistortion(depth) && !depth_indices_.contains(depth)) {
+      BuildDepthUndistortMap(depth, depth_indices_[depth]);
     }
   }
 
@@ -325,7 +325,8 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
     // Cameras without lens distortion are used as they are.
     cv::Mat3b c_undistorted;
     if (HasDistortion(cv_frame.color_calibration)) {
-      const UndistortMaps& color_maps = maps_.at(cv_frame.color_calibration);
+      const UndistortMaps& color_maps =
+          color_maps_.at(cv_frame.color_calibration);
       cv::remap(cv_frame.color, c_undistorted, color_maps.map1, color_maps.map2,
                 cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar());
     } else {
@@ -334,15 +335,16 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
 
     cv::Mat1f d_undistorted;
     if (HasDistortion(cv_frame.depth_calibration)) {
-      const UndistortMaps& depth_maps = maps_.at(cv_frame.depth_calibration);
+      const auto& indices = depth_indices_.at(cv_frame.depth_calibration);
       const cv::Mat1f& depth = cv_frame.depth;
-      CV_Assert(depth.isContinuous() && depth.size() == depth_maps.map1.size());
-      CV_Assert(depth_maps.map1.isContinuous() &&
-                depth_maps.map2.isContinuous());
+      CV_Assert(depth.isContinuous() && depth.total() == indices.size());
       d_undistorted.create(depth.size());
-      RemapDepthNearest(depth.ptr<float>(), d_undistorted.ptr<float>(),
-                        depth.cols, depth.rows, depth_maps.map1.ptr<int16_t>(),
-                        depth_maps.map2.ptr<uint16_t>());
+      const float* src = depth.ptr<float>();
+      float* dst = d_undistorted.ptr<float>();
+      for (size_t i = 0; i < indices.size(); ++i) {
+        const int32_t index = indices[i];
+        dst[i] = index >= 0 ? src[index] : 0.f;
+      }
     } else {
       d_undistorted = cv_frame.depth.clone();
     }

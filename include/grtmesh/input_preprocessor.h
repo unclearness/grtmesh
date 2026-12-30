@@ -27,6 +27,13 @@ void BuildUndistortMaps(const CameraCalibration& calibration,
                         std::vector<int16_t>& map_xy,
                         std::vector<uint16_t>& map_frac);
 
+// For each undistorted depth pixel, the row-major index of the nearest
+// distorted pixel, or -1 outside the image. Round the continuous coordinates
+// once, with half-pixel ties toward the larger coordinate. Indices are for
+// tightly packed input. The image must fit in INT32_MAX pixels.
+void BuildDepthUndistortMap(const CameraCalibration& calibration,
+                            std::vector<int32_t>& indices);
+
 // One sensor's frame as captured: the decoded color and depth images before
 // undistortion, in host memory, row-major and contiguous.
 struct SensorFrame {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// cv::initUndistortRectifyMap(K, distortion, I, K, size, CV_16SC2) of OpenCV
-// 4.x (modules/calib3d/src/undistort.simd.hpp), operation for operation, so
+// The color maps match OpenCV 4.x cv::initUndistortRectifyMap(K, distortion,
+// I, K, size, CV_16SC2) (modules/calib3d/src/undistort.simd.hpp), so
 // the maps are bit-identical to the ones the published CPU preprocessing used.
 // OpenCV dispatches that function to AVX2 on current x86-64 CPUs: a
 // double-precision loop over blocks of 2 x 4 pixels whose v_muladd is a fused
@@ -13,6 +13,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 #include "grtmesh/input_preprocessor.h"
@@ -148,6 +149,46 @@ void BuildUndistortMaps(const CameraCalibration& calibration,
       frac[j] =
           static_cast<uint16_t>((iv & (kInterTabSize - 1)) * kInterTabSize +
                                 (iu & (kInterTabSize - 1)));
+    }
+  }
+}
+
+void BuildDepthUndistortMap(const CameraCalibration& calibration,
+                            std::vector<int32_t>& indices) {
+  const uint64_t count =
+      static_cast<uint64_t>(calibration.width) * calibration.height;
+  if (count > INT32_MAX) {
+    throw std::length_error("Depth image exceeds the 32-bit index range");
+  }
+  indices.assign(static_cast<size_t>(count), -1);
+  if (count == 0) return;
+  const int width = static_cast<int>(calibration.width);
+  const int height = static_cast<int>(calibration.height);
+  const auto& k = calibration.intrinsics;
+  const double fx = k.fx, fy = k.fy, cx = k.cx, cy = k.cy;
+  const auto& d = calibration.distortion;
+  const double k1 = d[0], k2 = d[1], p1 = d[2], p2 = d[3];
+  const double k3 = d[4], k4 = d[5], k5 = d[6], k6 = d[7];
+  for (int row = 0; row < height; ++row) {
+    const double y = (row - cy) / fy;
+    for (int col = 0; col < width; ++col) {
+      // Distort the output ray directly. Using the color map here would
+      // quantize to 1/32 pixel before the nearest-neighbor decision.
+      const double x = (col - cx) / fx;
+      const double r2 = x * x + y * y;
+      const double den = 1 + r2 * (k4 + r2 * (k5 + r2 * k6));
+      if (den == 0) continue;
+      const double radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / den;
+      const double xy2 = 2 * x * y;
+      const double xd = x * radial + p1 * xy2 + p2 * (r2 + 2 * x * x);
+      const double yd = y * radial + p2 * xy2 + p1 * (r2 + 2 * y * y);
+      const double u = std::floor(fx * xd + cx + 0.5);
+      const double v = std::floor(fy * yd + cy + 0.5);
+      // Check before converting, including for non-finite coordinates.
+      if (u >= 0 && u < width && v >= 0 && v < height) {
+        indices[row * width + col] =
+            static_cast<int>(v) * width + static_cast<int>(u);
+      }
     }
   }
 }
