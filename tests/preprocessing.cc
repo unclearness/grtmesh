@@ -74,6 +74,8 @@ void StridedDepthRemap() {
   source->depth = padded(cv::Rect(1, 0, 19, 20));
   std::vector<grtmesh::RgbdFramePtr> frames;
   Require(!cpu.Run({source}, frames), "reject depth size mismatch");
+  source = MakeFrame();
+  Require(!cpu.Run({source, source}, frames), "reject camera count mismatch");
 }
 
 void ReuseFrameBuffers() {

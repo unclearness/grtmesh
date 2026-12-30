@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -99,6 +100,7 @@ using grtmesh::app::SavePointCloud;
 using grtmesh::app::SetHostThreadCount;
 using grtmesh::app::SourceFramePtr;
 using grtmesh::app::Stopwatch;
+using grtmesh::app::TryPreprocess;
 using grtmesh::app::UndistortPreprocessor;
 using grtmesh::app::Zfill;
 using grtmesh::tex::ColorCorrectionConfig;
@@ -262,16 +264,22 @@ int main(int argc, char* argv[]) {
   // (--preload) so the timed loop starts from images in host memory.
   std::vector<std::vector<SourceFramePtr>> preloaded;
   std::vector<double> preload_ms;
+  std::vector<std::exception_ptr> preload_errors;  // rethrown by get_source
   auto slot = [&](uint32_t idx) { return (idx - start) / cli_frame_stride; };
   if (cli_preload) {
     const int count = (end - start + cli_frame_stride - 1) / cli_frame_stride;
     preloaded.resize(count);
     preload_ms.resize(count);
+    preload_errors.resize(count);
     Stopwatch preload_watch;
 #pragma omp parallel for schedule(dynamic) num_threads(32)
     for (int k = 0; k < count; ++k) {
       Stopwatch watch;
-      preloaded[k] = dataset.Get(start + k * cli_frame_stride);
+      try {
+        preloaded[k] = dataset.Get(start + k * cli_frame_stride);
+      } catch (const std::exception&) {
+        preload_errors[k] = std::current_exception();
+      }
       preload_ms[k] = watch.ElapsedMs();
     }
     std::cout << "preloaded " << count << " frames in "
@@ -279,6 +287,9 @@ int main(int argc, char* argv[]) {
   }
   auto get_source = [&](uint32_t idx, double& decode_ms) {
     if (cli_preload) {
+      if (preload_errors[slot(idx)]) {
+        std::rethrow_exception(preload_errors[slot(idx)]);
+      }
       decode_ms = preload_ms[slot(idx)];
       return preloaded[slot(idx)];
     }
@@ -306,20 +317,23 @@ int main(int argc, char* argv[]) {
     if (timing != nullptr) *timing = gpu_preprocessor.last_timing();
     return ok;
   };
-  double first_decode_ms = 0;
-  const std::vector<SourceFramePtr> first_source =
-      get_source(start, first_decode_ms);
-  if (!(cli_gpu_preprocess
-            ? gpu_preprocessor.Init(grtmesh::app::ToSensorFrames(first_source))
-            : cpu_preprocessor.Init(first_source))) {
-    std::cerr << "Preprocessor initialization failed" << std::endl;
-    return 1;
-  }
   std::vector<RgbdFramePtr> next_frames;
   std::vector<RgbdFramePtr> frames;
-  if (!preprocess(first_source, next_frames, *next_device_slot, nullptr) ||
-      !preprocess(first_source, frames, *device_slot, nullptr)) {
-    std::cerr << "Preprocessing failed for frame " << start << '\n';
+  std::string error;
+  const auto first_step = [&]() {
+    double decode_ms = 0;
+    const std::vector<SourceFramePtr> source = get_source(start, decode_ms);
+    if (!(cli_gpu_preprocess
+              ? gpu_preprocessor.Init(grtmesh::app::ToSensorFrames(source))
+              : cpu_preprocessor.Init(source))) {
+      std::cerr << "Preprocessor initialization failed" << std::endl;
+      return false;
+    }
+    return preprocess(source, next_frames, *next_device_slot, nullptr) &&
+           preprocess(source, frames, *device_slot, nullptr);
+  };
+  if (!TryPreprocess(first_step, error)) {
+    std::cerr << "Preprocessing failed for frame " << start << error << '\n';
     return 1;
   }
 
@@ -410,13 +424,17 @@ int main(int argc, char* argv[]) {
     bool next_ok = true;
     if (cli_serial) {
       // Latency of one frame: preprocessing + reconstruction, back to back.
-      const std::vector<SourceFramePtr> source = get_source(idx, decode_time);
-      Stopwatch undistort;
-      if (!preprocess(source, frames, *device_slot, &gpu_timing)) {
-        std::cerr << "Preprocessing failed for frame " << idx << '\n';
+      const auto step = [&]() {
+        const std::vector<SourceFramePtr> source = get_source(idx, decode_time);
+        Stopwatch undistort;
+        const bool ok = preprocess(source, frames, *device_slot, &gpu_timing);
+        undistort_time = undistort.ElapsedMs();
+        return ok;
+      };
+      if (!TryPreprocess(step, error)) {
+        std::cerr << "Preprocessing failed for frame " << idx << error << '\n';
         return 1;
       }
-      undistort_time = undistort.ElapsedMs();
       prepro_time = undistort_time;
     } else {
       // Preprocess the next frame on another thread while this one is
@@ -424,12 +442,16 @@ int main(int argc, char* argv[]) {
       preprocess_thread = std::thread([&]() {
         Stopwatch preprocessing;
         if (idx + stride < static_cast<uint32_t>(end)) {
-          const std::vector<SourceFramePtr> source =
-              get_source(idx + stride, decode_time);
-          Stopwatch undistort;
-          next_ok =
-              preprocess(source, next_frames, *next_device_slot, &gpu_timing);
-          undistort_time = undistort.ElapsedMs();
+          const auto step = [&]() {
+            const std::vector<SourceFramePtr> source =
+                get_source(idx + stride, decode_time);
+            Stopwatch undistort;
+            const bool ok =
+                preprocess(source, next_frames, *next_device_slot, &gpu_timing);
+            undistort_time = undistort.ElapsedMs();
+            return ok;
+          };
+          next_ok = TryPreprocess(step, error);
         }
         prepro_time = preprocessing.ElapsedMs();
       });
@@ -442,8 +464,9 @@ int main(int argc, char* argv[]) {
     FrameReport report;
     Stopwatch watch;
     const grtmesh::DeviceRgbdBatch device_images = device_slot->batch();
-    mesher.Process(frames, params, mesh, &report,
-                   cli_gpu_preprocess ? &device_images : nullptr);
+    const bool ok =
+        mesher.Process(frames, params, mesh, &report,
+                       cli_gpu_preprocess ? &device_images : nullptr);
     const double all_time = watch.ElapsedMs();
     if (cli_serial) e2e_time = undistort_time + all_time;
 
@@ -454,6 +477,10 @@ int main(int argc, char* argv[]) {
         std::swap(frames, next_frames);
         std::swap(device_slot, next_device_slot);
       }
+    }
+    if (!ok) {
+      std::cerr << "Reconstruction failed for frame " << idx << '\n';
+      return 1;
     }
 
     if (cli_save_mesh) {
@@ -506,7 +533,8 @@ int main(int argc, char* argv[]) {
 
     // Stop only after this frame's mesh and timings are saved.
     if (!next_ok) {
-      std::cerr << "Preprocessing failed for frame " << idx + stride << '\n';
+      std::cerr << "Preprocessing failed for frame " << idx + stride << error
+                << '\n';
       return 1;
     }
   }

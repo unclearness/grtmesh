@@ -298,6 +298,7 @@ std::vector<SourceFramePtr> MultiViewDataset::Get(uint32_t frame) const {
 // -----------------------------
 bool UndistortPreprocessor::Init(
     const std::vector<SourceFramePtr>& init_frames) {
+  num_cameras_ = init_frames.size();
   color_maps_.clear();
   depth_indices_.clear();
 
@@ -318,6 +319,11 @@ bool UndistortPreprocessor::Init(
 
 bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
                                 std::vector<RgbdFramePtr>& frames) {
+  if (source.size() != num_cameras_) {
+    std::cerr << "UndistortPreprocessor: expected " << num_cameras_
+              << " cameras, got " << source.size() << std::endl;
+    return false;
+  }
   // Validate before entering OpenMP. The precomputed indices are only valid
   // for the calibrated image size, and exceptions cannot leave a worker.
   const auto usable = [](size_t camera, const char* what, const cv::Mat& image,
@@ -409,6 +415,15 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
                         registered_depth, kDepthInColorScale);
   }
   return true;
+}
+
+bool TryPreprocess(const std::function<bool()>& step, std::string& error) {
+  try {
+    return step();
+  } catch (const std::exception& e) {
+    error = std::string(": ") + e.what();
+    return false;
+  }
 }
 
 // -----------------------------

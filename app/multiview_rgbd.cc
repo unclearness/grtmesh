@@ -58,6 +58,7 @@ using grtmesh::RgbdFramePtr;
 using grtmesh::VolumeParams;
 using grtmesh::app::RgbdSequenceDataset;
 using grtmesh::app::Stopwatch;
+using grtmesh::app::TryPreprocess;
 using grtmesh::app::UndistortPreprocessor;
 
 const int kOtherAppsThreadsNum = 2;  // For other apps on the PC
@@ -174,13 +175,15 @@ int main(int argc, char* argv[]) {
   preprocessor.options.depth_far_threshold = extent.norm() * 2.f;
   std::vector<RgbdFramePtr> frames;
   std::vector<RgbdFramePtr> next_frames;
-  {
+  std::string error;
+  const auto first_step = [&]() {
     const auto first = dataset.Get(frames_to_process.front());
-    if (!preprocessor.Init(first) || !preprocessor.Run(first, frames)) {
-      std::cerr << "Preprocessing failed for frame "
-                << frames_to_process.front() << '\n';
-      return 1;
-    }
+    return preprocessor.Init(first) && preprocessor.Run(first, frames);
+  };
+  if (!TryPreprocess(first_step, error)) {
+    std::cerr << "Preprocessing failed for frame " << frames_to_process.front()
+              << error << '\n';
+    return 1;
   }
 
   Mesher mesher;
@@ -209,19 +212,26 @@ int main(int argc, char* argv[]) {
     bool next_ok = true;
     std::thread preprocess_thread([&]() {
       if (n + 1 < frames_to_process.size()) {
-        next_ok = preprocessor.Run(dataset.Get(frames_to_process[n + 1]),
-                                   next_frames);
+        const auto step = [&]() {
+          return preprocessor.Run(dataset.Get(frames_to_process[n + 1]),
+                                  next_frames);
+        };
+        next_ok = TryPreprocess(step, error);
       }
     });
 
     Mesh mesh;
     FrameReport report;
     Stopwatch watch;
-    mesher.Process(frames, params, mesh, &report);
+    const bool ok = mesher.Process(frames, params, mesh, &report);
     const double all_time = watch.ElapsedMs();
 
     preprocess_thread.join();
     if (next_ok) std::swap(frames, next_frames);
+    if (!ok) {
+      std::cerr << "Reconstruction failed for frame " << frame << '\n';
+      return 1;
+    }
 
     if (save_mesh) {
       grtmesh::app::SaveAsObj(
@@ -253,7 +263,7 @@ int main(int argc, char* argv[]) {
     // Stop only after this frame's mesh and timings are saved.
     if (!next_ok) {
       std::cerr << "Preprocessing failed for frame " << frames_to_process[n + 1]
-                << '\n';
+                << error << '\n';
       return 1;
     }
   }

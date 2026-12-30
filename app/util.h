@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -126,8 +127,9 @@ class UndistortPreprocessor {
   Options options;
 
   bool Init(const std::vector<SourceFramePtr>& init_frames);
-  // Accepts strided images. Missing images, size mismatches or missing
-  // calibration maps are rejected before processing any camera.
+  // Accepts strided images. A camera count other than Init's, missing images,
+  // size mismatches or missing calibration maps are rejected before processing
+  // any camera.
   bool Run(const std::vector<SourceFramePtr>& source,
            std::vector<grtmesh::RgbdFramePtr>& frames);
 
@@ -136,12 +138,18 @@ class UndistortPreprocessor {
     cv::Mat map1;
     cv::Mat map2;
   };
+  size_t num_cameras_ = 0;
   std::unordered_map<CameraCalibration, UndistortMaps, CameraCalibrationHash>
       color_maps_;
   std::unordered_map<CameraCalibration, std::vector<int32_t>,
                      CameraCalibrationHash>
       depth_indices_;
 };
+
+// Returns the result of `step` (loading and preprocessing one frame). An
+// exception, e.g. for an unreadable image, returns false and puts ": <reason>"
+// in `error`, so that it does not leave a worker thread.
+bool TryPreprocess(const std::function<bool()>& step, std::string& error);
 
 // Applies the color-correction environment variables to `config`:
 // CC_TEMPORAL (EMA alpha), CC_DUMP_GAIN_DIR (gain-field dump directory) and
