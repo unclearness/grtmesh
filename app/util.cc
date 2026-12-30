@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <iomanip>
@@ -298,9 +299,14 @@ std::vector<SourceFramePtr> MultiViewDataset::Get(uint32_t frame) const {
 // -----------------------------
 bool UndistortPreprocessor::Init(
     const std::vector<SourceFramePtr>& init_frames) {
-  num_cameras_ = init_frames.size();
+  num_cameras_ = 0;
   color_maps_.clear();
   depth_indices_.clear();
+  if (init_frames.empty() || std::find(init_frames.begin(), init_frames.end(),
+                                       nullptr) != init_frames.end()) {
+    std::cerr << "UndistortPreprocessor: expected a frame for each camera\n";
+    return false;
+  }
 
   for (const auto& frame : init_frames) {
     const auto& color = frame->color_calibration;
@@ -314,18 +320,26 @@ bool UndistortPreprocessor::Init(
     }
   }
 
+  num_cameras_ = init_frames.size();
   return true;
 }
 
 bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
                                 std::vector<RgbdFramePtr>& frames) {
+  if (num_cameras_ == 0) {
+    std::cerr << "UndistortPreprocessor: no cameras initialized\n";
+    return false;
+  }
   if (source.size() != num_cameras_) {
     std::cerr << "UndistortPreprocessor: expected " << num_cameras_
               << " cameras, got " << source.size() << std::endl;
     return false;
   }
-  // Validate before entering OpenMP. The precomputed indices are only valid
-  // for the calibrated image size, and exceptions cannot leave a worker.
+  // The precomputed indices are only valid for the calibrated image size.
+  const auto registered = [](const SourceFrame& s) {
+    return s.depth_calibration == s.color_calibration &&
+           s.depth_to_color.matrix() == Eigen::Matrix4f::Identity();
+  };
   const auto usable = [](size_t camera, const char* what, const cv::Mat& image,
                          const CameraCalibration& c, const auto& maps) {
     if (image.empty() || image.cols != static_cast<int>(c.width) ||
@@ -354,17 +368,21 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
         !usable(i, "color", s.color, s.color_calibration, color_maps_)) {
       return false;
     }
-  }
-  if (frames.size() != source.size()) {
-    frames.resize(source.size());
-    for (auto& frame : frames) {
-      frame = std::make_shared<RgbdFrame>();
+    if ((s.color.cols * kDepthInColorScale < 1.f ||
+         s.color.rows * kDepthInColorScale < 1.f) &&
+        !registered(s)) {
+      std::cerr << "UndistortPreprocessor: camera " << i << ": color image "
+                << s.color.cols << "x" << s.color.rows
+                << " is too small for the depth-to-color z-buffer\n";
+      return false;
     }
   }
+  frames.resize(source.size());
+  for (auto& frame : frames) {
+    if (!frame) frame = std::make_shared<RgbdFrame>();
+  }
 
-#pragma omp parallel for num_threads(preprocess_thread_count)
-  for (int64_t f_idx = 0; f_idx < static_cast<int64_t>(source.size());
-       f_idx++) {
+  const auto process_camera = [&](size_t f_idx) {
     const SourceFrame& cv_frame = *source[f_idx];
     RgbdFrame& frame = *frames[f_idx];
 
@@ -402,10 +420,9 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
 
     // Depth registered to the color camera (same calibration and pose) is
     // already the depth in color; otherwise reproject it.
-    if (cv_frame.depth_calibration == cv_frame.color_calibration &&
-        cv_frame.depth_to_color.matrix() == Eigen::Matrix4f::Identity()) {
+    if (registered(cv_frame)) {
       std::copy_n(dst, frame.depth.size(), frame.depth_in_color.data());
-      continue;
+      return;
     }
     const cv::Mat1f d_undistorted(depth.rows, depth.cols, dst);
     cv::Mat1f registered_depth(cv_frame.color.rows, cv_frame.color.cols,
@@ -413,15 +430,35 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
     ProjectDepthToColor(d_undistorted, frame.depth_intrinsics,
                         frame.color_intrinsics, cv_frame.depth_to_color,
                         registered_depth, kDepthInColorScale);
+  };
+
+  // OpenMP exceptions must be caught on the throwing thread. Only failures
+  // need synchronization. The loop barrier precedes the rethrow.
+  std::exception_ptr failure;
+#pragma omp parallel for num_threads(preprocess_thread_count)
+  for (int64_t i = 0; i < static_cast<int64_t>(source.size()); ++i) {
+    try {
+      process_camera(i);
+    } catch (...) {
+#pragma omp critical(grtmesh_preprocess_error)
+      {
+        if (!failure) failure = std::current_exception();
+      }
+    }
   }
+  if (failure) std::rethrow_exception(failure);
   return true;
 }
 
 bool TryPreprocess(const std::function<bool()>& step, std::string& error) {
+  error.clear();
   try {
     return step();
   } catch (const std::exception& e) {
     error = std::string(": ") + e.what();
+    return false;
+  } catch (...) {
+    error = ": unknown preprocessing exception";
     return false;
   }
 }

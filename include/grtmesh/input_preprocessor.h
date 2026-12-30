@@ -100,7 +100,8 @@ class InputPreprocessor {
   // Builds the undistortion maps (on the host, once) for the cameras of
   // `cameras`; only their calibrations and depth_to_color are read. All
   // cameras must share the color and depth image sizes. Later frames must
-  // have the same cameras in the same order.
+  // have the same cameras in the same order. Run rejects changes to a
+  // slot's intrinsics, distortion, image size or depth_to_color transform.
   bool Init(const std::vector<SensorFrame>& cameras);
 
   // Preprocesses into `device`. `frames` receive the intrinsics, poses and

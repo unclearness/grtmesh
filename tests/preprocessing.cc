@@ -4,6 +4,8 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "app/util.h"
@@ -125,6 +127,49 @@ void ProjectAndResolveOcclusion() {
   CheckBoth(source, expected, 8);
 }
 
+void RejectInvalidInputs() {
+  grtmesh::app::UndistortPreprocessor cpu;
+  Require(!cpu.Init({}) && !cpu.Init({nullptr}), "reject missing cameras");
+  auto tiny = MakeFrame();
+  tiny->color_calibration.width = 2;
+  tiny->color = cv::Mat3b(20, 2, cv::Vec3b(1, 2, 3));
+  std::vector<grtmesh::RgbdFramePtr> frames;
+  Require(cpu.Init({tiny}) && !cpu.Run({tiny}, frames),
+          "reject empty CPU projection grid");
+  grtmesh::InputPreprocessor gpu;
+  Require(!gpu.Init({grtmesh::app::ToSensorFrame(*tiny)}),
+          "reject empty GPU projection grid");
+
+  // A registered camera never needs the projection grid.
+  tiny->depth_calibration = tiny->color_calibration;
+  tiny->depth = cv::Mat1f(20, 2, 2.f);
+  CheckBoth(tiny, std::vector<float>(40, 2.f), 1);
+
+  auto first = MakeFrame();
+  auto second = MakeFrame();
+  second->depth_calibration.distortion[0] = 0.1f;
+  second->color_calibration = second->depth_calibration;
+  auto input = grtmesh::app::ToSensorFrames({first, second});
+  Require(gpu.Init(input), "two-camera init");
+  std::swap(input[0], input[1]);
+  Require(!gpu.Run(input, frames), "reject reordered calibration slots");
+  std::swap(input[0], input[1]);
+  input[1].depth_to_color.translation().x() = 0.05f;
+  Require(!gpu.Run(input, frames), "reject changed depth-to-color transform");
+}
+
+void PreprocessingErrorMessage() {
+  std::string error;
+  Require(
+      !grtmesh::app::TryPreprocess(
+          []() -> bool { throw std::runtime_error("missing input"); }, error) &&
+          error.find("missing input") != std::string::npos,
+      "report preprocessing exception");
+  Require(!grtmesh::app::TryPreprocess([] { return false; }, error) &&
+              error.empty(),
+          "do not report stale errors");
+}
+
 void ManyToOneProjection() {
   auto source = MakeFrame();
   source->color_calibration.intrinsics = {1.f, 1.f, 11.f, 11.f};
@@ -163,6 +208,8 @@ int main() {
     StridedDepthRemap();
     ReuseFrameBuffers();
     ProjectAndResolveOcclusion();
+    RejectInvalidInputs();
+    PreprocessingErrorMessage();
     ManyToOneProjection();
     std::cout << "PASS: CPU and GPU depth preprocessing\n";
     return 0;

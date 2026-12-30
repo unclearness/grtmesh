@@ -126,10 +126,11 @@ class UndistortPreprocessor {
   };
   Options options;
 
+  // Requires a nonempty camera list with no missing frames.
   bool Init(const std::vector<SourceFramePtr>& init_frames);
   // Accepts strided images. A camera count other than Init's, missing images,
-  // size mismatches or missing calibration maps are rejected before processing
-  // any camera.
+  // size mismatches, missing maps or an empty projection grid are rejected
+  // before processing any camera. Worker exceptions propagate on the caller.
   bool Run(const std::vector<SourceFramePtr>& source,
            std::vector<grtmesh::RgbdFramePtr>& frames);
 
