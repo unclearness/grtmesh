@@ -126,6 +126,8 @@ class UndistortPreprocessor {
   Options options;
 
   bool Init(const std::vector<SourceFramePtr>& init_frames);
+  // Accepts strided images. Missing images, size mismatches or missing
+  // calibration maps are rejected before processing any camera.
   bool Run(const std::vector<SourceFramePtr>& source,
            std::vector<grtmesh::RgbdFramePtr>& frames);
 

@@ -303,6 +303,22 @@ bool UndistortPreprocessor::Init(
 
 bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
                                 std::vector<RgbdFramePtr>& frames) {
+  // Validate before entering OpenMP. The precomputed indices are only valid
+  // for the calibrated image size, and exceptions cannot leave a worker.
+  const auto fits = [](const cv::Mat& image, const CameraCalibration& c) {
+    return !image.empty() && image.cols == static_cast<int>(c.width) &&
+           image.rows == static_cast<int>(c.height);
+  };
+  for (const auto& s : source) {
+    if (!s || !fits(s->depth, s->depth_calibration) ||
+        !fits(s->color, s->color_calibration) ||
+        (HasDistortion(s->depth_calibration) &&
+         !depth_indices_.contains(s->depth_calibration)) ||
+        (HasDistortion(s->color_calibration) &&
+         !color_maps_.contains(s->color_calibration))) {
+      return false;
+    }
+  }
   if (frames.size() != source.size()) {
     frames.resize(source.size());
     for (auto& frame : frames) {
@@ -330,14 +346,16 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
       cv::remap(cv_frame.color, c_undistorted, color_maps.map1, color_maps.map2,
                 cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar());
     } else {
-      c_undistorted = cv_frame.color;
+      c_undistorted = cv_frame.color.isContinuous() ? cv_frame.color
+                                                    : cv_frame.color.clone();
     }
 
     cv::Mat1f d_undistorted;
     if (HasDistortion(cv_frame.depth_calibration)) {
       const auto& indices = depth_indices_.at(cv_frame.depth_calibration);
-      const cv::Mat1f& depth = cv_frame.depth;
-      CV_Assert(depth.isContinuous() && depth.total() == indices.size());
+      const cv::Mat1f depth = cv_frame.depth.isContinuous()
+                                  ? cv_frame.depth
+                                  : cv_frame.depth.clone();
       d_undistorted.create(depth.size());
       const float* src = depth.ptr<float>();
       float* dst = d_undistorted.ptr<float>();
