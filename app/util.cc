@@ -320,17 +320,32 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
                                 std::vector<RgbdFramePtr>& frames) {
   // Validate before entering OpenMP. The precomputed indices are only valid
   // for the calibrated image size, and exceptions cannot leave a worker.
-  const auto fits = [](const cv::Mat& image, const CameraCalibration& c) {
-    return !image.empty() && image.cols == static_cast<int>(c.width) &&
-           image.rows == static_cast<int>(c.height);
+  const auto usable = [](size_t camera, const char* what, const cv::Mat& image,
+                         const CameraCalibration& c, const auto& maps) {
+    if (image.empty() || image.cols != static_cast<int>(c.width) ||
+        image.rows != static_cast<int>(c.height)) {
+      std::cerr << "UndistortPreprocessor: camera " << camera << ": " << what
+                << " image is " << image.cols << "x" << image.rows
+                << ", its calibration " << c.width << "x" << c.height
+                << std::endl;
+      return false;
+    }
+    if (HasDistortion(c) && !maps.contains(c)) {
+      std::cerr << "UndistortPreprocessor: camera " << camera << ": " << what
+                << " calibration was not passed to Init" << std::endl;
+      return false;
+    }
+    return true;
   };
-  for (const auto& s : source) {
-    if (!s || !fits(s->depth, s->depth_calibration) ||
-        !fits(s->color, s->color_calibration) ||
-        (HasDistortion(s->depth_calibration) &&
-         !depth_indices_.contains(s->depth_calibration)) ||
-        (HasDistortion(s->color_calibration) &&
-         !color_maps_.contains(s->color_calibration))) {
+  for (size_t i = 0; i < source.size(); ++i) {
+    if (!source[i]) {
+      std::cerr << "UndistortPreprocessor: camera " << i << ": missing frame"
+                << std::endl;
+      return false;
+    }
+    const SourceFrame& s = *source[i];
+    if (!usable(i, "depth", s.depth, s.depth_calibration, depth_indices_) ||
+        !usable(i, "color", s.color, s.color_calibration, color_maps_)) {
       return false;
     }
   }

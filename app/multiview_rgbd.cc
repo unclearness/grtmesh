@@ -221,12 +221,7 @@ int main(int argc, char* argv[]) {
     const double all_time = watch.ElapsedMs();
 
     preprocess_thread.join();
-    if (!next_ok) {
-      std::cerr << "Preprocessing failed for frame " << frames_to_process[n + 1]
-                << '\n';
-      return 1;
-    }
-    std::swap(frames, next_frames);
+    if (next_ok) std::swap(frames, next_frames);
 
     if (save_mesh) {
       grtmesh::app::SaveAsObj(
@@ -254,6 +249,13 @@ int main(int argc, char* argv[]) {
                << cc.mean_abs_seam_residual_before << ","
                << cc.mean_abs_seam_residual_after << ","
                << (gpu_total - gpu_free) / (1024.0 * 1024.0) << std::endl;
+
+    // Stop only after this frame's mesh and timings are saved.
+    if (!next_ok) {
+      std::cerr << "Preprocessing failed for frame " << frames_to_process[n + 1]
+                << '\n';
+      return 1;
+    }
   }
   return 0;
 }

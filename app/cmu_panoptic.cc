@@ -449,13 +449,11 @@ int main(int argc, char* argv[]) {
 
     if (preprocess_thread.joinable()) {
       preprocess_thread.join();
-      if (!next_ok) {
-        std::cerr << "Preprocessing failed for frame " << idx + stride << '\n';
-        return 1;
+      if (next_ok) {
+        // Hand the preprocessed frames over without copying pixels.
+        std::swap(frames, next_frames);
+        std::swap(device_slot, next_device_slot);
       }
-      // Hand the preprocessed frames over without copying pixels.
-      std::swap(frames, next_frames);
-      std::swap(device_slot, next_device_slot);
     }
 
     if (cli_save_mesh) {
@@ -505,6 +503,12 @@ int main(int argc, char* argv[]) {
                << report.detailed.atlas_device_assemble_ms << ","
                << cc.atlas_upload_ms << "," << cc.atlas_download_ms << ","
                << report.detailed.atlas_final_download_ms << std::endl;
+
+    // Stop only after this frame's mesh and timings are saved.
+    if (!next_ok) {
+      std::cerr << "Preprocessing failed for frame " << idx + stride << '\n';
+      return 1;
+    }
   }
 
   if (cli_profile_cuda) cudaProfilerStop();
