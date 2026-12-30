@@ -166,6 +166,7 @@ void PanopticKinopticDataset::Load(const fs::path& frames_dir,
   const std::vector<KinectCalibration> kinects =
       LoadKinectCalibration(calib_dir);
   const std::set<int> selected = SelectKinects(options_.kinect_ids, kinects);
+  selected_ids_.assign(selected.begin(), selected.end());
 
   // hd_NNNNNNNN directories in frame order.
   std::vector<std::pair<uint32_t, fs::path>> hd_dirs;
@@ -188,7 +189,7 @@ void PanopticKinopticDataset::Load(const fs::path& frames_dir,
     // The GPU caches calibration by slot. Keep the same selected IDs in
     // calibration order even when files are missing. Get() reports the
     // missing path when that frame is requested, including the first frame.
-    for (int id : selected) {
+    for (int id : selected_ids_) {
       const KinectCalibration& calib = kinects[id - 1];
       const std::string prefix = std::string("k") + (calib.id < 10 ? "0" : "") +
                                  std::to_string(calib.id);
@@ -204,6 +205,43 @@ void PanopticKinopticDataset::Load(const fs::path& frames_dir,
       views.push_back(std::move(view));
     }
     AddFrame(frame, std::move(views));
+  }
+}
+
+void PanopticKinopticDataset::ValidateFrame(
+    uint32_t frame, const std::vector<SourceFramePtr>& views) const {
+  const fs::path path = views.front()->color_path.parent_path() / "meta.json";
+  // Legacy exports without metadata are still supported. A recorded failure
+  // must take precedence over any files left by an earlier export.
+  if (!fs::exists(path)) return;
+  try {
+    std::ifstream input(path);
+    if (!input) throw std::runtime_error("cannot read synchronization record");
+    const auto meta = nlohmann::json::parse(input);
+    if (meta.contains("hd_index_0based") &&
+        meta.at("hd_index_0based") != frame) {
+      throw std::runtime_error("HD frame number mismatch");
+    }
+    const auto& picks = meta.at("picks");
+    if (!picks.is_array()) throw std::runtime_error("expected a picks array");
+    for (int id : selected_ids_) {
+      const nlohmann::json* match = nullptr;
+      for (const auto& pick : picks) {
+        if (pick.at("kinect_id") != id) continue;
+        if (match)
+          throw std::runtime_error("duplicate Kinect " + std::to_string(id));
+        match = &pick;
+      }
+      if (!match || !match->at("ok").get<bool>()) {
+        const std::string reason =
+            match ? match->value("reason", "export rejected")
+                  : "no sync record";
+        throw std::runtime_error("Kinect " + std::to_string(id) + ": " +
+                                 reason);
+      }
+    }
+  } catch (const std::exception& e) {
+    throw std::runtime_error(path.string() + ": " + e.what());
   }
 }
 

@@ -100,6 +100,26 @@ def run(root, cmu, multiview):
     check(root, "gap_serial", gap + ["--serial"], "Skipping explicitly excluded HD frame 3",
           (1, 5), expected_code=0)
 
+    # Frame 2 still has both image pairs. Match picks by ID, not list order.
+    meta = root / "seq" / "frames" / "hd_00000002" / "meta.json"
+    selected = base + ["--kinect-ids", "1", "--end-frame", 3]
+    good = dict(kinect_id=3, ok=True, reason="OK")
+    bad = dict(kinect_id=1, ok=False, reason="Depth read failed")
+    meta.write_text(json.dumps({"picks": [good, bad]}))
+    check(root, "meta_failed", selected + ["--preload"], "meta.json", (1,))
+    check(root, "meta_skip", selected + ["--skip-frames", "2-2"],
+          "Skipping explicitly excluded HD frame 2", (1,), expected_code=0)
+    meta.write_text(json.dumps({"picks": [good]}))
+    check(root, "meta_missing", selected, "meta.json", (1,))
+    meta.write_text(json.dumps({"picks": [dict(bad, kinect_id=3), dict(good, kinect_id=1)]}))
+    check(root, "meta_unselected", selected, "Kinect ids", (1, 2), expected_code=0)
+    meta.write_text(json.dumps({"picks": [dict(good, kinect_id=1)] * 2}))
+    check(root, "meta_duplicate", selected, "meta.json", (1,))
+    meta.write_text(json.dumps({"hd_index_0based": 1, "picks": [dict(good, kinect_id=1)]}))
+    check(root, "meta_frame", selected, "meta.json", (1,))
+    meta.write_text("{")
+    check(root, "meta_invalid", selected, "meta.json", (1,))
+
     camera = dict(name="cam", width=64, height=64, fx=60, fy=60,
                   cx=32, cy=32, camera_to_world=identity)
     bounds = {"min": [-0.6, -0.6, 0.5], "max": [0.6, 0.6, 1.5]}

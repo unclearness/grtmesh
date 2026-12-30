@@ -98,6 +98,10 @@ class MultiViewDataset {
   std::vector<SourceFramePtr> Get(uint32_t frame) const;
 
  protected:
+  // Check dataset-specific metadata only for frames actually requested.
+  virtual void ValidateFrame(uint32_t,
+                             const std::vector<SourceFramePtr>&) const {}
+
   // Registers the views (paths + calibration, no pixels) of `frame`; frames
   // must be added in ascending order.
   void AddFrame(uint32_t frame, std::vector<SourceFramePtr> views);

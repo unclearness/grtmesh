@@ -284,8 +284,10 @@ std::vector<SourceFramePtr> MultiViewDataset::Get(uint32_t frame) const {
     throw std::out_of_range("Frame " + std::to_string(frame) +
                             " is not in the dataset");
   }
+  const auto& views = views_[it - frame_numbers_.begin()];
+  ValidateFrame(frame, views);
   std::vector<SourceFramePtr> frames;
-  for (const SourceFramePtr& view : views_[it - frame_numbers_.begin()]) {
+  for (const SourceFramePtr& view : views) {
     auto loaded = std::make_shared<SourceFrame>(*view);
     loaded->color = ReadColorBgr(view->color_path);
     loaded->depth = ReadDepthMeters(view->depth_path, depth_scale_);

@@ -38,6 +38,9 @@ class PanopticKinopticDataset final : public MultiViewDataset {
             const std::filesystem::path& calib_dir);
 
  private:
+  void ValidateFrame(uint32_t frame,
+                     const std::vector<SourceFramePtr>& views) const override;
+  std::vector<int> selected_ids_;
   Options options_;
 };
 
