@@ -2,6 +2,7 @@
 #include "app/util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -119,11 +120,15 @@ cv::Mat1f ProjectDepthToColor(const cv::Mat1f& depth,
       return;
     }
 
-    float& md =
-        map_depth_f.at<float>(static_cast<int>(c_y), static_cast<int>(c_x));
-
-    if (md < std::numeric_limits<float>::min() || c_z < md) {
-      md = c_z;
+    // forEach can project different rows to the same cell concurrently.
+    // Zero is empty. No other state is published with this minimum.
+    std::atomic_ref<float> cell(
+        map_depth_f(static_cast<int>(c_y), static_cast<int>(c_x)));
+    float prior = cell.load(std::memory_order_relaxed);
+    while (prior == 0.f || c_z < prior) {
+      if (cell.compare_exchange_weak(prior, c_z, std::memory_order_relaxed)) {
+        break;
+      }
     }
   });
 

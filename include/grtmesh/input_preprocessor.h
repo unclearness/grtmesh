@@ -52,9 +52,8 @@ struct SensorFrame {
 // color image (z-buffer at kDepthInColorScale, nearest-neighbor upsampling).
 // The results stay on the device (DeviceFrames, read in place by
 // Mesher::Process as a DeviceRgbdBatch) or are downloaded into host images.
-// The output matches the OpenCV CPU reference of the sample apps
-// (app/util.h, UndistortPreprocessor) pixel for pixel, except where that
-// path's parallel z-buffer races.
+// Both this path and the sample apps' CPU reference (UndistortPreprocessor)
+// retain the nearest positive color-camera Z at each z-buffer cell.
 class InputPreprocessor {
  public:
   struct Options {
