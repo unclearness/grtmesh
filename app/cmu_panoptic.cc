@@ -107,7 +107,7 @@ using grtmesh::tex::ColorCorrectionConfig;
 
 const int kOtherAppsThreadsNum = 2;  // For other apps on the PC
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) try {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--help" || a == "-h") {
@@ -192,6 +192,13 @@ int main(int argc, char* argv[]) {
     std::cerr << "Occlusion threshold must be positive\n";
     return 1;
   }
+  const int64_t start = cli_start_frame >= 0 ? cli_start_frame : 1;
+  int64_t end = cli_end_frame >= 0 ? cli_end_frame : start + 1;
+  if (cli_max_frames > 0) end = start + cli_max_frames;
+  if (end <= start) {
+    std::cerr << "No frames to process in [" << start << ", " << end << ")\n";
+    return 1;
+  }
   std::cout << "plain=" << cli_plain
             << " occlusion_threshold_m=" << cli_occlusion_threshold
             << " preprocess=" << (cli_gpu_preprocess ? "gpu" : "cpu")
@@ -247,10 +254,7 @@ int main(int argc, char* argv[]) {
                 "atlas_final_download_ms"
              << std::endl;
 
-  int start = cli_start_frame >= 0 ? cli_start_frame : 1;
-  int end = cli_end_frame >= 0 ? cli_end_frame : start + 1;
-  if (cli_max_frames > 0) end = start + cli_max_frames;
-  for (int idx = start; idx < end; idx += cli_frame_stride) {
+  for (int64_t idx = start; idx < end; idx += cli_frame_stride) {
     if (!dataset.Has(static_cast<uint32_t>(idx))) {
       const std::vector<uint32_t>& numbers = dataset.frame_numbers();
       std::cerr << "HD frame " << idx << " is not in " << image_dir
@@ -267,17 +271,19 @@ int main(int argc, char* argv[]) {
   std::vector<std::exception_ptr> preload_errors;  // rethrown by get_source
   auto slot = [&](uint32_t idx) { return (idx - start) / cli_frame_stride; };
   if (cli_preload) {
-    const int count = (end - start + cli_frame_stride - 1) / cli_frame_stride;
+    const int64_t count =
+        (end - start + cli_frame_stride - 1) / cli_frame_stride;
     preloaded.resize(count);
     preload_ms.resize(count);
     preload_errors.resize(count);
     Stopwatch preload_watch;
 #pragma omp parallel for schedule(dynamic) num_threads(32)
-    for (int k = 0; k < count; ++k) {
+    for (int64_t k = 0; k < count; ++k) {
       Stopwatch watch;
       try {
-        preloaded[k] = dataset.Get(start + k * cli_frame_stride);
-      } catch (const std::exception&) {
+        preloaded[k] =
+            dataset.Get(static_cast<uint32_t>(start + k * cli_frame_stride));
+      } catch (...) {
         preload_errors[k] = std::current_exception();
       }
       preload_ms[k] = watch.ElapsedMs();
@@ -322,7 +328,8 @@ int main(int argc, char* argv[]) {
   std::string error;
   const auto first_step = [&]() {
     double decode_ms = 0;
-    const std::vector<SourceFramePtr> source = get_source(start, decode_ms);
+    const std::vector<SourceFramePtr> source =
+        get_source(static_cast<uint32_t>(start), decode_ms);
     if (!(cli_gpu_preprocess
               ? gpu_preprocessor.Init(grtmesh::app::ToSensorFrames(source))
               : cpu_preprocessor.Init(source))) {
@@ -415,7 +422,8 @@ int main(int argc, char* argv[]) {
   // downloads write into already-touched memory (a fresh Mesh costs ~2 ms
   // of first-touch page faults per frame on ~0.6 M-face meshes).
   Mesh mesh;
-  for (uint32_t idx = start; idx < end; idx += stride) {
+  for (int64_t frame = start; frame < end; frame += stride) {
+    const auto idx = static_cast<uint32_t>(frame);
     Stopwatch frame_watch;
     double prepro_time = 0, decode_time = 0, undistort_time = 0;
     double e2e_time = -1;
@@ -441,7 +449,7 @@ int main(int argc, char* argv[]) {
       // reconstructed (decode/undistort times are those of the next frame).
       preprocess_thread = std::thread([&]() {
         Stopwatch preprocessing;
-        if (idx + stride < static_cast<uint32_t>(end)) {
+        if (frame + stride < end) {
           const auto step = [&]() {
             const std::vector<SourceFramePtr> source =
                 get_source(idx + stride, decode_time);
@@ -541,4 +549,7 @@ int main(int argc, char* argv[]) {
 
   if (cli_profile_cuda) cudaProfilerStop();
   return 0;
+} catch (const std::exception& e) {
+  std::cerr << "cmu_panoptic: " << e.what() << '\n';
+  return 1;
 }

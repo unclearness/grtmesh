@@ -132,6 +132,10 @@ std::set<int> SelectKinects(const std::vector<int>& requested,
   std::string source = "all Kinects in the calibration";
   if (const char* nk = std::getenv("NUM_KINECTS")) {
     const int n = std::atoi(nk);
+    if (n > static_cast<int>(kinects.size())) {
+      throw std::runtime_error(
+          "NUM_KINECTS exceeds the number of calibrated cameras");
+    }
     for (int i = 1; i <= n; ++i) ids.insert(i);
     if (n > 0) source = "env NUM_KINECTS";
   }
@@ -141,6 +145,12 @@ std::set<int> SelectKinects(const std::vector<int>& requested,
   }
   if (ids.empty()) {
     for (const KinectCalibration& k : kinects) ids.insert(k.id);
+  }
+  for (int id : ids) {
+    if (id < 1 || id > static_cast<int>(kinects.size())) {
+      throw std::runtime_error("No calibration for Kinect " +
+                               std::to_string(id));
+    }
   }
   std::cout << "[INFO] Kinect ids (" << source << "):";
   for (int k : ids) std::cout << " " << k;
@@ -175,19 +185,16 @@ void PanopticKinopticDataset::Load(const fs::path& frames_dir,
 
   for (const auto& [frame, hd_dir] : hd_dirs) {
     std::vector<SourceFramePtr> views;
-    for (const KinectCalibration& calib : kinects) {
-      if (selected.count(calib.id) == 0) {
-        continue;
-      }
+    // The GPU caches calibration by slot. Keep the same selected IDs in
+    // calibration order even when files are missing. Get() reports the
+    // missing path when that frame is requested, including the first frame.
+    for (int id : selected) {
+      const KinectCalibration& calib = kinects[id - 1];
       const std::string prefix = std::string("k") + (calib.id < 10 ? "0" : "") +
                                  std::to_string(calib.id);
       auto view = std::make_shared<SourceFrame>();
       view->color_path = hd_dir / (prefix + "_rgb.jpg");
       view->depth_path = hd_dir / (prefix + "_depth.png");
-      // A Kinect missing in this frame is skipped.
-      if (!fs::exists(view->color_path) || !fs::exists(view->depth_path)) {
-        continue;
-      }
       view->color_calibration = calib.color;
       view->depth_calibration = calib.depth;
       view->color_to_world = calib.color_to_world;

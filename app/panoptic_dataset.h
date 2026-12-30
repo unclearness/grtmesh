@@ -32,7 +32,8 @@ class PanopticKinopticDataset final : public MultiViewDataset {
   explicit PanopticKinopticDataset(Options options)
       : options_(std::move(options)) {}
 
-  // Throws std::runtime_error when the calibration or the frames are missing.
+  // All frames use the same selected cameras in calibration order. Missing
+  // image files cause Get(frame) to fail only for the affected frames.
   void Load(const std::filesystem::path& frames_dir,
             const std::filesystem::path& calib_dir);
 

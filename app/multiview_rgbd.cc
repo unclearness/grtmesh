@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -63,7 +64,7 @@ using grtmesh::app::UndistortPreprocessor;
 
 const int kOtherAppsThreadsNum = 2;  // For other apps on the PC
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) try {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--help" || a == "-h") {
@@ -268,4 +269,7 @@ int main(int argc, char* argv[]) {
     }
   }
   return 0;
+} catch (const std::exception& e) {
+  std::cerr << "multiview_rgbd: " << e.what() << '\n';
+  return 1;
 }
