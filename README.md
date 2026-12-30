@@ -330,6 +330,14 @@ the requested range. Images are read from disk frame by frame (the next frame
 is loaded and undistorted while the current one is reconstructed), or all at
 once before the loop with `--preload`.
 
+Every requested frame must contain both images for every selected Kinect.
+Camera slots stay in calibration order. If a selected image is missing or
+unreadable, processing stops at that frame and reports its path. The apps
+finish saving the preceding frame even if loading the next one fails.
+An empty frame range, failed initialization or failed output write also
+returns a nonzero exit code. Check the exit code before using the outputs,
+as a failed write can leave a partial set of files.
+
 Outputs (note there is no separator between `<data_name>` and the suffix):
 
 ```
@@ -478,6 +486,8 @@ Regression checks (requires a CUDA GPU): configure with
 `ctest --test-dir win_build -C Release --output-on-failure`.
 With `GRTMESH_BUILD_APPS=ON`, CTest also checks CPU and CUDA preprocessing
 against analytically projected depth samples, including strided CPU input.
+When a Python 3 interpreter is available, CTest also exercises both apps
+with missing cameras, an empty range and blocked output paths.
 
 `app/mesh_io.cc` (`grtmesh::app::SaveAsObj`) shows how to write the result as OBJ +
 MTL + JPG.

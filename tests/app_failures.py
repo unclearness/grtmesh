@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Exercise failure paths through the sample apps with a tiny RGB-D sequence."""
+
+import csv
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+
+def png(rgb):
+    """Create a constant 64x64 RGB8 or 16-bit depth PNG using the standard library."""
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    header = struct.pack(">IIBBBBB", 64, 64, 8 if rgb else 16, 2 if rgb else 0, 0, 0, 0)
+    pixel = bytes((20, 40, 60)) if rgb else struct.pack(">H", 1000)
+    rows = (b"\0" + pixel * 64) * 64
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def check(root, name, args, reason, completed=(), blocked=None):
+    out = root / name
+    if blocked:
+        # A directory with the target filename also blocks privileged writers.
+        (out / blocked).mkdir(parents=True)
+    command = [str(out) if x is None else str(x) for x in args]
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    log = result.stdout.decode(errors="replace")
+    if result.returncode != 1 or reason not in log:
+        raise AssertionError(f"{name} exited {result.returncode}\n{log}")
+    saved = sorted(int(p.stem) for p in out.glob("*mesh/*.obj") if p.is_file())
+    timed = []
+    for path in out.glob("*.csv"):
+        with path.open(newline="") as file:
+            timed.extend(int(row["frame"]) for row in csv.DictReader(file))
+    if saved != list(completed) or timed != saved:
+        raise AssertionError(f"{name} saved {saved}, timed {timed}\n{log}")
+
+
+def run(root, cmu, multiview):
+    for key in ("NUM_KINECTS", "VOXEL_SCALE", "OCCLUSION_TH_SCALE", "CC_DUMP_GAIN_DIR"):
+        os.environ.pop(key, None)
+    identity = [[int(i == j) for i in range(4)] for j in range(4)]
+    k = [[60, 0, 32], [0, 60, 32], [0, 0, 1]]
+    sensor = dict(K_color=k, K_depth=k, color_width=64, color_height=64,
+                  depth_width=64, depth_height=64, distCoeffs_color=[],
+                  distCoeffs_depth=[], M_world2sensor=identity, M_color=identity,
+                  M_depth=identity)
+    (root / "kcalibration_test.json").write_text(json.dumps({"sensors": [sensor] * 3}))
+    for frame, cameras in enumerate(((1, 2), (1, 3)), 1):
+        folder = root / "seq" / "frames" / f"hd_{frame:08d}"
+        folder.mkdir(parents=True)
+        for cam in cameras:
+            # imread detects the image format from the file signature.
+            (folder / f"k{cam:02d}_rgb.jpg").write_bytes(png(True))
+            (folder / f"k{cam:02d}_depth.png").write_bytes(png(False))
+
+    base = [cmu, root, "seq", root, None, "--plain", "--start-frame", 1]
+    check(root, "empty", base + ["--end-frame", 1, "--preload"], "No frames")
+    check(root, "swap", base + ["--end-frame", 3], "k03_rgb.jpg")
+    for mode, option in (("cpu", []), ("gpu", ["--preload"])):
+        args = base + ["--kinect-ids", "1,2", "--end-frame", 3, "--preprocess", mode]
+        check(root, mode, args + option, "k02_rgb.jpg", (1,))
+    check(root, "obj", base + ["--kinect-ids", "1"], "Mesh export failed",
+          blocked="seqmesh/000001.obj")
+
+    camera = dict(name="cam", width=64, height=64, fx=60, fy=60,
+                  cx=32, cy=32, camera_to_world=identity)
+    bounds = {"min": [-0.6, -0.6, 0.5], "max": [0.6, 0.6, 1.5]}
+    (root / "cameras.json").write_text(json.dumps({"cameras": [camera], "bounds": bounds}))
+    folder = root / "frames" / "1"
+    folder.mkdir(parents=True)
+    (folder / "cam_color.png").write_bytes(png(True))
+    (folder / "cam_depth.png").write_bytes(png(False))
+    check(root, "mtl", [multiview, root, None], "Mesh export failed",
+          blocked="mesh/000001.mtl")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        run(Path(directory), *sys.argv[1:])

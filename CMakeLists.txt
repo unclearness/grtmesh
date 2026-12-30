@@ -240,5 +240,11 @@ if(GRTMESH_BUILD_TESTS)
     add_executable(grtmesh_preprocessing tests/preprocessing.cc)
     target_link_libraries(grtmesh_preprocessing PRIVATE grtmesh_app_common)
     add_test(NAME grtmesh_preprocessing COMMAND grtmesh_preprocessing)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME grtmesh_app_failures
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/app_failures.py"
+                $<TARGET_FILE:cmu_panoptic> $<TARGET_FILE:multiview_rgbd>)
+    endif()
   endif()
 endif()
