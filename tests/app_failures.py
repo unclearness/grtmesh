@@ -25,7 +25,7 @@ def png(rgb):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def check(root, name, args, reason, completed=(), blocked=None):
+def check(root, name, args, reason, completed=(), blocked=None, expected_code=1):
     out = root / name
     if blocked:
         # A directory with the target filename also blocks privileged writers.
@@ -33,7 +33,7 @@ def check(root, name, args, reason, completed=(), blocked=None):
     command = [str(out) if x is None else str(x) for x in args]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log = result.stdout.decode(errors="replace")
-    if result.returncode != 1 or reason not in log:
+    if result.returncode != expected_code or reason not in log:
         raise AssertionError(f"{name} exited {result.returncode}\n{log}")
     saved = sorted(int(p.stem) for p in out.glob("*mesh/*.obj") if p.is_file())
     timed = []
@@ -65,6 +65,16 @@ def run(root, cmu, multiview):
     base = [cmu, root, "seq", root, None, "--plain", "--start-frame", 1]
     check(root, "empty", base + ["--end-frame", 1, "--preload"], "No frames")
     check(root, "swap", base + ["--end-frame", 3], "k03_rgb.jpg")
+    # Skip whole HD frames only when explicitly requested. Frame 1 lacks
+    # Kinect 3. Frame 2 lacks Kinect 2. Preserve the original output IDs.
+    skip = base + ["--end-frame", 3, "--preload", "--skip-frames"]
+    check(root, "skip_head", skip + ["1-1", "--kinect-ids", "1,3"],
+          "Skipping explicitly excluded HD frame 1", (2,), expected_code=0)
+    check(root, "skip_tail", skip + ["2-2", "--kinect-ids", "1,2", "--serial"],
+          "Skipping explicitly excluded HD frame 2", (1,), expected_code=0)
+    check(root, "skip_all", skip + ["1-2"], "No frames left")
+    check(root, "skip_invalid", skip + ["2-1"], "Expected --skip-frames")
+    check(root, "skip_unlisted", skip + ["1-1"], "k02_rgb.jpg")
     for mode, option in (("cpu", []), ("gpu", ["--preload"])):
         args = base + ["--kinect-ids", "1,2", "--end-frame", 3, "--preprocess", mode]
         check(root, mode, args + option, "k02_rgb.jpg", (1,))
@@ -77,6 +87,18 @@ def run(root, cmu, multiview):
     textured = [x for x in base if x != "--plain"]
     check(root, "jpg", textured + ["--kinect-ids", "1"], "Mesh export failed",
           blocked="seqmesh/000001.jpg")
+
+    # The missing HD frame 3 lies between two retained stride samples.
+    folder = root / "seq" / "frames" / "hd_00000005"
+    folder.mkdir()
+    (folder / "k01_rgb.jpg").write_bytes(png(True))
+    (folder / "k01_depth.png").write_bytes(png(False))
+    gap = base + ["--kinect-ids", "1", "--end-frame", 6, "--frame-stride", 2,
+                  "--skip-frames", "3-3"]
+    check(root, "gap", gap + ["--preload"], "Skipping explicitly excluded HD frame 3",
+          (1, 5), expected_code=0)
+    check(root, "gap_serial", gap + ["--serial"], "Skipping explicitly excluded HD frame 3",
+          (1, 5), expected_code=0)
 
     camera = dict(name="cam", width=64, height=64, fx=60, fy=60,
                   cx=32, cy=32, camera_to_world=identity)

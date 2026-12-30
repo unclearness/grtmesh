@@ -282,6 +282,7 @@ Flags:
   --end-frame N
   --max-frames N
   --frame-stride N
+  --skip-frames A-B          omit HD frames A through B (inclusive, repeatable)
   --no-save-mesh
   --plain                   geometry-only pipeline (no texture stages)
   --occlusion-threshold F   absolute depth tolerance in meters (default 0.10)
@@ -334,6 +335,15 @@ Every requested frame must contain both images for every selected Kinect.
 The default selects every Kinect in the calibration, so for an export with
 fewer Kinects (e.g. after `panoptic_download.py --num_kinects N`) choose them
 with `--kinect-ids` or `NUM_KINECTS`.
+To omit a known gap, pass `--skip-frames 1390-1396`. This excludes whole
+HD frames, including both endpoints, for all selected cameras. The flag
+can be repeated. It applies after the requested range and stride, without
+extending the range or renumbering outputs. At least one frame must remain.
+After each gap the mesher restarts, including the gain EMA. If gain dumps
+are enabled, subsequent segments use `segment_NNNNNN/` under the dump
+directory, named for the first retained frame after the gap. Use a fresh
+output directory to avoid including older files at excluded frame numbers.
+
 Camera slots stay in calibration order. If a selected image is missing or
 unreadable, processing stops at that frame and reports its path. The apps
 finish saving the preceding frame even if loading the next one fails.
