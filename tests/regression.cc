@@ -232,6 +232,88 @@ void ProjectionIsolation() {
             "camera parameters leaked across instances");
 }
 
+// A vertex on the center of pixel (x, y) of camera k gets the UV of the center
+// of the atlas texel that holds that pixel, in every layout. Two cameras also
+// give a tile atlas of one row.
+void AtlasUvsAddressTexelCenters() {
+  using grtmesh::tex::AtlasLayout;
+  constexpr int kW = 64, kH = 48;
+  constexpr float kFocal = 64.f;
+  const int pixels[3][2] = {{0, 0}, {kW - 1, 5}, {7, kH - 1}};
+  for (int num : {2, 3}) {
+    // Face k lies at its own depth, which only camera k observes.
+    std::vector<grtmesh::RgbdFramePtr> frames;
+    std::vector<grtmesh::ColorImage> images;
+    std::vector<float3> points, face_normals;
+    std::vector<int> indices;
+    for (int k = 0; k < num; ++k) {
+      const float z = 1.f + 0.5f * k;
+      auto f = std::make_shared<grtmesh::RgbdFrame>();
+      f->color_intrinsics = {kFocal, kFocal, 32.f, 24.f};
+      f->depth_in_color = grtmesh::DepthImage::Create(kW, kH);
+      std::fill_n(f->depth_in_color.data(), kW * kH, z);
+      frames.push_back(f);
+      images.push_back(grtmesh::ColorImage::Create(kW, kH));
+      for (int i = 0; i < kW * kH; ++i) {
+        images[k].data()[i * 3] = static_cast<uint8_t>(i % kW);
+        images[k].data()[i * 3 + 1] = static_cast<uint8_t>(i / kW);
+        images[k].data()[i * 3 + 2] = static_cast<uint8_t>(k);
+      }
+      for (const auto& p : pixels) {
+        indices.push_back(static_cast<int>(points.size()));
+        points.push_back(make_float3((p[0] - 32.f) / kFocal * z,
+                                     (p[1] - 24.f) / kFocal * z, z));
+      }
+      face_normals.push_back(make_float3(0, 0, -1));
+    }
+    grtmesh::tex::ViewSelector selector;
+    selector.Init(
+        num, kW, kH,
+        std::vector<grtmesh::CameraIntrinsics>(num,
+                                               frames[0]->color_intrinsics),
+        std::vector<Eigen::Affine3f>(num, Eigen::Affine3f::Identity()),
+        std::vector<Eigen::Vector3f>(num, Eigen::Vector3f(0, 0, 1)));
+    DeviceData<float3> vertices(points), normals(face_normals);
+    DeviceData<int> faces(indices);
+    selector.AssignViews(frames, vertices.ptr, faces.ptr, normals.ptr, num, .1f,
+                         80.f, 0);
+    std::vector<int32_t> ids;
+    selector.DownloadFaceCameraIds(ids);
+    for (auto layout : {AtlasLayout::kVertical, AtlasLayout::kHorizontal,
+                        AtlasLayout::kTile}) {
+      const auto tiling = grtmesh::tex::MakeAtlasTiling(layout, num, kW, kH);
+      selector.GenerateAtlasUvs(tiling);
+      std::vector<Eigen::Vector2f> uvs;
+      std::vector<Eigen::Vector3i> uv_faces;
+      selector.DownloadAtlasUvs(uvs, uv_faces);
+      grtmesh::ColorImage atlas;
+      grtmesh::tex::PackAtlas(images, atlas, layout);
+      for (int k = 0; k < num; ++k) {
+        Require(ids[k] == k, "each face must take the camera that sees it");
+        for (int i = 0; i < 3; ++i) {
+          const Eigen::Vector2f uv = uvs[uv_faces[k][i]];
+          const float x = uv.x() * tiling.Width();
+          const float y = (1.f - uv.y()) * tiling.Height();
+          const int tx = static_cast<int>(std::floor(x));
+          const int ty = static_cast<int>(std::floor(y));
+          Require(
+              std::abs(x - tx - .5f) < 1e-3f && std::abs(y - ty - .5f) < 1e-3f,
+              "UV of a pixel center must be a texel center");
+          Require(
+              tx >= 0 && tx < tiling.Width() && ty >= 0 && ty < tiling.Height(),
+              "UV of a pixel center must lie in the atlas");
+          const uint8_t* texel =
+              atlas.data() +
+              (static_cast<size_t>(ty) * tiling.Width() + tx) * 3;
+          Require(texel[0] == pixels[i][0] && texel[1] == pixels[i][1] &&
+                      texel[2] == k,
+                  "UV must address the texel of the projected pixel");
+        }
+      }
+    }
+  }
+}
+
 void RetainedAtlasAndMesherSwitch() {
   using grtmesh::Mesh;
   using grtmesh::Mesher;
@@ -516,10 +598,12 @@ int main() {
     RetainedCorrectionModesAndLayouts();
     ContextIsolation();
     ProjectionIsolation();
+    AtlasUvsAddressTexelCenters();
     RetainedAtlasAndMesherSwitch();
     PlainTexturedTransition();
     std::cout << "PASS: color maps = OpenCV, input preprocessing, "
-                 "nearest depth remap, context isolation, EMA reset, "
+                 "nearest depth remap, texel-center UVs, context isolation, "
+                 "EMA reset, "
                  "retained atlas, interleaved Meshers, "
                  "plain/textured transitions\n";
     return 0;

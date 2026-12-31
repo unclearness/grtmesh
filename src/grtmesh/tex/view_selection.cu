@@ -184,12 +184,13 @@ __global__ void PropagateViewsKernel(
 }
 
 // Atlas UVs of each face from its image coordinates and its camera's tile.
-// The tile layout samples pixel centers (+0.5), the band layouts do not.
+// Image coordinates have pixel centers at integers, texel i of the atlas has
+// its center at (i + 0.5) / size, hence the +0.5 in every layout.
 __global__ void GenerateAtlasUvKernel(
     const int* __restrict__ d_face_camera_ids,
     const float2* __restrict__ d_face_image_coords, float2* __restrict__ d_uvs,
     int3* __restrict__ d_uv_faces, int num_faces,
-    grtmesh::tex::AtlasTiling tiling, int pixel_center) {
+    grtmesh::tex::AtlasTiling tiling) {
   int fid = blockIdx.x * blockDim.x + threadIdx.x;
   if (fid >= num_faces) {
     return;
@@ -213,14 +214,8 @@ __global__ void GenerateAtlasUvKernel(
 
   for (int k = 0; k < 3; ++k) {
     float2 p = d_face_image_coords[fid * 3 + k];
-    float u, v;
-    if (pixel_center != 0) {
-      u = ((p.x + offset_x) + 0.5f) / atlas_w;
-      v = 1.0f - (((p.y + offset_y) + 0.5f) / atlas_h);
-    } else {
-      u = (p.x + offset_x) / atlas_w;
-      v = 1.f - (p.y + offset_y) / atlas_h;
-    }
+    const float u = ((p.x + offset_x) + 0.5f) / atlas_w;
+    const float v = 1.0f - (((p.y + offset_y) + 0.5f) / atlas_h);
     d_uvs[fid * 3 + k] = make_float2(u, v);
   }
   d_uv_faces[fid] = make_int3(fid * 3, fid * 3 + 1, fid * 3 + 2);
@@ -479,10 +474,9 @@ void ViewSelector::GenerateAtlasUvs(const AtlasTiling& tiling) {
 
   const int threads = 256;
   const int blocks = (num_faces + threads - 1) / threads;
-  const int pixel_center = (tiling.columns > 1 && tiling.rows > 1) ? 1 : 0;
   GenerateAtlasUvKernel<<<blocks, threads>>>(
       d_face_camera_ids_.data(), d_face_image_coords_.data(), d_uvs_.data(),
-      d_uv_faces_.data(), num_faces, tiling, pixel_center);
+      d_uv_faces_.data(), num_faces, tiling);
 
   GRTMESH_CHECK_CUDA_ERRORS(cudaGetLastError());
   GRTMESH_CHECK_CUDA_ERRORS(cudaDeviceSynchronize());

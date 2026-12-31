@@ -68,9 +68,10 @@ def main() -> None:
         vt, faces = load_obj(args.runs / args.variant / "mesh" / f"{frame:06d}.obj")
         dump = F.load_gain(args.runs / args.variant / "gain" / f"gain_{frame - meta['frames'][0]:06d}.txt")
         gh, gw = dump.shape[1:3]
-        px = vt[:, 0] * width
-        py = (1.0 - vt[:, 1]) * height * n
-        face_cam = np.array([min(n - 1, int(py[f[0][1]] // height)) for f in faces])
+        # UVs address texel centers at (i + 0.5) / size, image coordinates pixel centers at i.
+        px = vt[:, 0] * width - 0.5
+        py = (1.0 - vt[:, 1]) * height * n - 0.5
+        face_cam = np.array([int(np.clip(py[f[0][1]] // height, 0, n - 1)) for f in faces])
         applied = [F.applied_grid(params[c], width, height, gw, gh) @ F.LUMA_BGR for c in F.RECON]
         recovered = [F.recovered_grid(dump, k) @ F.LUMA_BGR for k in range(n)]
         edges = {}
