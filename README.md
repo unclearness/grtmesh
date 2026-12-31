@@ -478,7 +478,9 @@ far threshold become zero.
 
 Depth-to-color registration divides by the transformed color-camera depth.
 If several samples hit the same z-buffer cell, the nearest positive finite
-depth wins. These changes affect geometry and visibility. See the
+depth wins. Each color pixel reads the cell that contains its center, so the
+registered depth is centered on the projected samples. These changes affect
+geometry and visibility. See the
 [reproduction notes](doc/reproduce_cmu_panoptic.md#3-build) to compare with
 earlier results.
 

@@ -96,7 +96,9 @@ void EnsureSize(Image& image, const grtmesh::CameraCalibration& camera) {
 }
 
 // Depth reprojected into the color image: a z-buffer at `scale` of the color
-// size, then nearest-neighbor upsampling to the color size.
+// size, then nearest-neighbor upsampling to the color size. Pixel centers are
+// integers, so pixel x covers [x - 0.5, x + 0.5). Writing and reading both use
+// cell floor((x + 0.5) * scale). cv::resize would read floor(x * scale).
 void ProjectDepthToColor(const cv::Mat1f& depth,
                          const CameraIntrinsics& depth_intrinsics,
                          const CameraIntrinsics& color_intrinsics,
@@ -122,10 +124,10 @@ void ProjectDepthToColor(const cv::Mat1f& depth,
     const float c_z = c_p[2];
     if (!(c_z > 0.f) || !std::isfinite(c_z)) return;
     // Perspective division must use Z in the target camera's frame.
-    float c_x = std::round(c_p[0] / c_z * color_intrinsics.fx * r +
-                           color_intrinsics.cx * r);
-    float c_y = std::round(c_p[1] / c_z * color_intrinsics.fy * r +
-                           color_intrinsics.cy * r);
+    float c_x = std::floor(c_p[0] / c_z * color_intrinsics.fx * r +
+                           (color_intrinsics.cx + 0.5f) * r);
+    float c_y = std::floor(c_p[1] / c_z * color_intrinsics.fy * r +
+                           (color_intrinsics.cy + 0.5f) * r);
 
     if (!(c_y >= 0 && c_y < h && c_x >= 0 && c_x < w)) {
       return;
@@ -143,8 +145,16 @@ void ProjectDepthToColor(const cv::Mat1f& depth,
     }
   });
 
-  cv::resize(map_depth_f, registered_depth, registered_depth.size(), 0.0, 0.0,
-             cv::INTER_NEAREST);
+  const auto cell_of = [r](int pixel, int cells) {
+    return std::min(static_cast<int>((pixel + 0.5) * r), cells - 1);
+  };
+  std::vector<int> cell_x(registered_depth.cols);
+  for (int x = 0; x < registered_depth.cols; ++x) cell_x[x] = cell_of(x, w);
+  for (int y = 0; y < registered_depth.rows; ++y) {
+    const float* src = map_depth_f.ptr<float>(cell_of(y, h));
+    float* dst = registered_depth.ptr<float>(y);
+    for (int x = 0; x < registered_depth.cols; ++x) dst[x] = src[cell_x[x]];
+  }
 }
 
 }  // namespace

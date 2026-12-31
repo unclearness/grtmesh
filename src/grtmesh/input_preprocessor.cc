@@ -4,7 +4,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -194,8 +193,10 @@ class InputPreprocessor::Impl {
       }
     }
 
-    // Same z-buffer size and resize offsets as the CPU reference +
-    // cv::resize INTER_NEAREST (x_src = floor(x * src / dst), clamped).
+    // Same z-buffer size and cells as the CPU reference. Pixel x reads the
+    // cell that a point projected to its center is written to,
+    // floor((x + 0.5) * r). The last pixels are clamped if size * r is
+    // fractional.
     const float r = kDepthInColorScale;
     zh_ = static_cast<int>(ch_ * r);
     zw_ = static_cast<int>(cw_ * r);
@@ -206,13 +207,11 @@ class InputPreprocessor::Impl {
         return false;
       }
       std::vector<int> xo(cw_), yo(ch_);
-      const double ifx = 1. / (static_cast<double>(cw_) / zw_);
-      const double ify = 1. / (static_cast<double>(ch_) / zh_);
       for (int x = 0; x < cw_; ++x) {
-        xo[x] = std::min(static_cast<int>(std::floor(x * ifx)), zw_ - 1);
+        xo[x] = std::min(static_cast<int>((x + 0.5) * r), zw_ - 1);
       }
       for (int y = 0; y < ch_; ++y) {
-        yo[y] = std::min(static_cast<int>(std::floor(y * ify)), zh_ - 1);
+        yo[y] = std::min(static_cast<int>((y + 0.5) * r), zh_ - 1);
       }
       if (!(x_offsets_.Allocate(cw_) && y_offsets_.Allocate(ch_) &&
             x_offsets_.Upload(xo.data(), sizeof(int) * cw_) &&
