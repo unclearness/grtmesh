@@ -21,7 +21,9 @@ struct Mesh {
 
   // Texture coordinates: three UVs per face, indexed through uv_faces, into
   // `atlas`; the center of atlas pixel (x, y) is at ((x + 0.5) / width,
-  // 1 - (y + 0.5) / height). The atlas owns its storage and stays valid after
+  // 1 - (y + 0.5) / height). Assigned UVs are clamped to the outermost
+  // pixel centers of their own camera. Unassigned faces have three (0, 0)
+  // UVs. The atlas owns its storage and stays valid after
   // later frames and after the Mesher is destroyed. Empty when
   // MesherParams::build_atlas is false.
   std::vector<Eigen::Vector2f> uvs;
@@ -30,7 +32,7 @@ struct Mesh {
 
   // Per-face view assignment: the camera that textures each face (kNoCamera
   // when none does) and the face's vertex positions, in pixels, in that
-  // camera's image (pixel centers at integers). Filled when
+  // camera's image (pixel centers at integers, before UV clamping). Filled when
   // MesherParams::download_face_assignments is set (the CPU seam-correction
   // path fills them as well).
   std::vector<int32_t> face_camera_ids;

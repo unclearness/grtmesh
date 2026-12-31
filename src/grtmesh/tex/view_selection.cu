@@ -183,6 +183,15 @@ __global__ void PropagateViewsKernel(
   }
 }
 
+// Clamp to the camera's outer texel centers. Round boundary UVs toward the
+// tile interior so normalization itself cannot reintroduce a neighbor's color.
+__device__ float TileUv(float center, float first, float last, float size) {
+  if (first == last) return first / size;
+  if (center <= first) return __fdiv_ru(first, size);
+  if (center >= last) return __fdiv_rd(last, size);
+  return center / size;
+}
+
 // Atlas UVs of each face from its image coordinates and its camera's tile.
 // Image coordinates have pixel centers at integers, texel i of the atlas has
 // its center at (i + 0.5) / size, hence the +0.5 in every layout.
@@ -207,15 +216,18 @@ __global__ void GenerateAtlasUvKernel(
   }
 
   const int2 origin = tiling.Origin(camera);
-  const float offset_x = static_cast<float>(origin.x);
-  const float offset_y = static_cast<float>(origin.y);
   const float atlas_w = static_cast<float>(tiling.Width());
   const float atlas_h = static_cast<float>(tiling.Height());
+  const float left = origin.x + 0.5f;
+  const float right = origin.x + tiling.image_width - 0.5f;
+  const float top = atlas_h - origin.y - 0.5f;
+  const float bottom = atlas_h - origin.y - tiling.image_height + 0.5f;
 
+  // Only UVs are clamped. Seam correction uses the original projections.
   for (int k = 0; k < 3; ++k) {
-    float2 p = d_face_image_coords[fid * 3 + k];
-    const float u = ((p.x + offset_x) + 0.5f) / atlas_w;
-    const float v = 1.0f - (((p.y + offset_y) + 0.5f) / atlas_h);
+    const float2 p = d_face_image_coords[fid * 3 + k];
+    const float u = TileUv(left + p.x, left, right, atlas_w);
+    const float v = TileUv(top - p.y, bottom, top, atlas_h);
     d_uvs[fid * 3 + k] = make_float2(u, v);
   }
   d_uv_faces[fid] = make_int3(fid * 3, fid * 3 + 1, fid * 3 + 2);
