@@ -4,7 +4,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -14,6 +13,7 @@
 
 #include "common/stopwatch.h"
 #include "grtmesh/input_preprocessor_kernels.cuh"
+#include "grtmesh/registration_grid.h"
 
 namespace grtmesh {
 namespace {
@@ -194,29 +194,18 @@ class InputPreprocessor::Impl {
       }
     }
 
-    // Same z-buffer size and resize offsets as the CPU reference +
-    // cv::resize INTER_NEAREST (x_src = floor(x * src / dst), clamped).
-    const float r = kDepthInColorScale;
-    zh_ = static_cast<int>(ch_ * r);
-    zw_ = static_cast<int>(cw_ * r);
     if (!registered_) {
+      const detail::RegistrationAxis x(cw_), y(ch_);
+      zw_ = x.cells;
+      zh_ = y.cells;
       if (zw_ == 0 || zh_ == 0) {
         std::cerr << "InputPreprocessor: color image too small for the "
                      "depth-to-color z-buffer\n";
         return false;
       }
-      std::vector<int> xo(cw_), yo(ch_);
-      const double ifx = 1. / (static_cast<double>(cw_) / zw_);
-      const double ify = 1. / (static_cast<double>(ch_) / zh_);
-      for (int x = 0; x < cw_; ++x) {
-        xo[x] = std::min(static_cast<int>(std::floor(x * ifx)), zw_ - 1);
-      }
-      for (int y = 0; y < ch_; ++y) {
-        yo[y] = std::min(static_cast<int>(std::floor(y * ify)), zh_ - 1);
-      }
       if (!(x_offsets_.Allocate(cw_) && y_offsets_.Allocate(ch_) &&
-            x_offsets_.Upload(xo.data(), sizeof(int) * cw_) &&
-            y_offsets_.Upload(yo.data(), sizeof(int) * ch_))) {
+            x_offsets_.Upload(x.offsets.data(), sizeof(int) * cw_) &&
+            y_offsets_.Upload(y.offsets.data(), sizeof(int) * ch_))) {
         return false;
       }
     }
@@ -259,7 +248,6 @@ class InputPreprocessor::Impl {
         c.params.color_fy = ci.fy;
         c.params.color_cx = ci.cx;
         c.params.color_cy = ci.cy;
-        c.params.scale = r;
         const auto& m = c.depth_to_color.matrix();
         for (int i = 0; i < 3; ++i) {
           for (int j = 0; j < 3; ++j) c.params.rotation[3 * i + j] = m(i, j);

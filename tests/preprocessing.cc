@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -119,9 +120,9 @@ void ProjectAndResolveOcclusion() {
   // The nearer point has Zc = 1. Cells (5,5) and (5,2) of the 7x7
   // z-buffer expand to two 3x3 blocks after nearest upsampling.
   std::vector<float> expected(20 * 20, 0.f);
-  for (int y = 15; y <= 17; ++y) {
-    for (int x = 15; x <= 17; ++x) {
-      expected[y * 20 + x] = expected[(y - 9) * 20 + x] = 1.f;
+  for (int y = 14; y <= 16; ++y) {
+    for (int x = 14; x <= 16; ++x) {
+      expected[y * 20 + x] = expected[(y - 8) * 20 + x] = 1.f;
     }
   }
   CheckBoth(source, expected, 8);
@@ -172,7 +173,7 @@ void PreprocessingErrorMessage() {
 
 void ManyToOneProjection() {
   auto source = MakeFrame();
-  source->color_calibration.intrinsics = {1.f, 1.f, 11.f, 11.f};
+  source->color_calibration.intrinsics = {1.f, 1.f, 12.f, 12.f};
   auto& depth = source->depth_calibration;
   depth.width = 512;
   depth.height = 424;
@@ -191,14 +192,128 @@ void ManyToOneProjection() {
   source->depth(0, 0) = std::numeric_limits<float>::quiet_NaN();
   const float nearest = falling_depth(105, 511);
 
-  // All valid samples project within 0.25 px of (11,11), hence to
+  // All valid samples project within 0.25 px of (12,12), hence to
   // cell (4,4).
   std::vector<float> expected(20 * 20, 0.f);
-  for (int y = 12; y <= 14; ++y) {
-    for (int x = 12; x <= 14; ++x) expected[y * 20 + x] = nearest;
+  for (int y = 11; y <= 13; ++y) {
+    for (int x = 11; x <= 13; ++x) expected[y * 20 + x] = nearest;
   }
   // A lost update is a matter of timing, so repeat.
   CheckBoth(source, expected, 64);
+}
+
+// For these samples, exactly three pixel centers per axis share the projected
+// cell floor((u + 0.5) * grid_size / image_size). Check the entire footprint.
+void RegistrationGridBoundaries() {
+  const auto check = [](const SourceFramePtr& source, int w, int h, int x0,
+                        int y0) {
+    source->color_calibration.width = w;
+    source->color_calibration.height = h;
+    source->color = cv::Mat3b(h, w, cv::Vec3b(1, 2, 3));
+    std::vector<float> expected(w * h, 0.f);
+    for (int y = y0; y < y0 + 3; ++y) {
+      for (int x = x0; x < x0 + 3; ++x) expected[y * w + x] = 3.f;
+    }
+    CheckBoth(source, expected, 1);
+  };
+
+  // The 298x168 and 179x148 grids must include the last pixel. The two
+  // nearer samples at u = w - 0.5 and v = h - 0.5 are just outside.
+  for (auto [w, h] : {std::pair{854, 480}, std::pair{512, 424}}) {
+    auto source = MakeFrame();
+    source->color_calibration.intrinsics = {4.f, 4.f, w - 1.f, h - 1.f};
+    source->depth(10, 10) = 3.f;
+    source->depth(10, 11) = 1.f;
+    source->depth(11, 10) = 2.f;
+    check(source, w, h, w - 3, h - 3);
+  }
+
+  // Xc/Zc = -1, so u = 960 - 720.5 = 239.5 lies exactly on the boundary
+  // of cells 83 and 84 in the 672x378 grid. Scaling the two terms separately
+  // can round down to the preceding cell.
+  auto source = MakeFrame();
+  source->color_calibration.intrinsics = {720.5f, 720.5f, 960.f, 540.f};
+  source->depth(10, 2) = 3.f;
+  check(source, 1920, 1080, 240, 540);
+  source->color_calibration.intrinsics.fx = 720.75f;
+  check(source, 1920, 1080, 237, 540);
+}
+
+// A registered sample covers the color pixels around its projection: the
+// upsampling must not shift the z-buffer. Cells and pixels repeat every 20 px
+// (7 cells), so shifts of the principal point over 20 px reach all sub-pixel
+// positions.
+void RegisteredSamplesAreCentered() {
+  constexpr int kW = 200, kH = 160, kSpacing = 12, kShifts = 47;
+  constexpr double kCell = 1. / grtmesh::kDepthInColorScale;
+  double sum_x[2] = {}, sum_y[2] = {}, farthest = 0;
+  int samples = 0;
+  for (int shift = 0; shift < kShifts; ++shift) {
+    auto source = MakeFrame();
+    auto& color = source->color_calibration;
+    color.width = kW;
+    color.height = kH;
+    source->color = cv::Mat3b(kH, kW, cv::Vec3b(1, 2, 3));
+    source->depth_calibration = color;
+    source->depth_calibration.intrinsics = {100.f, 100.f, 100.f, 80.f};
+    const float offset = 20.f * shift / kShifts - 10.f;
+    color.intrinsics = {100.f, 100.f, 100.f + offset, 80.f + offset};
+
+    // Isolated samples, each with its own depth.
+    source->depth = cv::Mat1f(kH, kW, 0.f);
+    struct Footprint {
+      double x, y, sum_x = 0, sum_y = 0;
+      int n = 0;
+    };
+    std::vector<Footprint> projected;
+    for (int y = 16; y < kH - 16; y += kSpacing) {
+      for (int x = 16; x < kW - 16; x += kSpacing) {
+        projected.push_back({x + double{offset}, y + double{offset}});
+        source->depth(y, x) = 1.f + projected.size() / 1024.f;
+      }
+    }
+    grtmesh::app::UndistortPreprocessor cpu;
+    grtmesh::InputPreprocessor gpu;
+    const auto sensor = grtmesh::app::ToSensorFrame(*source);
+    std::vector<grtmesh::RgbdFramePtr> frames[2];
+    Require(cpu.Init({source}) && gpu.Init({sensor}), "preprocessor init");
+    Require(cpu.Run({source}, frames[0]), "CPU preprocessing");
+    Require(gpu.Run({sensor}, frames[1]), "GPU preprocessing");
+    const float* host = frames[0][0]->depth_in_color.data();
+    const float* device = frames[1][0]->depth_in_color.data();
+    Require(std::equal(host, host + kW * kH, device),
+            "CPU and GPU registration must be identical");
+    for (int path = 0; path < 2; ++path) {
+      const float* depth = path == 0 ? host : device;
+      auto footprints = projected;
+      for (int i = 0; i < kW * kH; ++i) {
+        if (depth[i] == 0.f) continue;
+        auto& f = footprints.at(std::lround((depth[i] - 1.f) * 1024.f) - 1);
+        const int x = i % kW, y = i / kW;
+        f.sum_x += x;
+        f.sum_y += y;
+        ++f.n;
+        farthest = std::max({farthest, std::abs(x - f.x), std::abs(y - f.y)});
+      }
+      for (const Footprint& f : footprints) {
+        Require(f.n > 0, "every sample must be registered");
+        sum_x[path] += f.sum_x / f.n - f.x;
+        sum_y[path] += f.sum_y / f.n - f.y;
+      }
+    }
+    samples += static_cast<int>(projected.size());
+  }
+  std::cout << "registered sample offset (px): CPU " << sum_x[0] / samples
+            << ' ' << sum_y[0] / samples << ", GPU " << sum_x[1] / samples
+            << ' ' << sum_y[1] / samples << ", farthest pixel " << farthest
+            << std::endl;
+  for (int path = 0; path < 2; ++path) {
+    Require(std::abs(sum_x[path] / samples) < 0.25 &&
+                std::abs(sum_y[path] / samples) < 0.25,
+            "registered depth must be centered on the projected samples");
+  }
+  // A pixel center and the samples it shows share one cell.
+  Require(farthest < kCell + 1e-3, "samples must stay within their cell");
 }
 
 }  // namespace
@@ -207,6 +322,8 @@ int main() {
   try {
     StridedDepthRemap();
     ReuseFrameBuffers();
+    RegisteredSamplesAreCentered();
+    RegistrationGridBoundaries();
     ProjectAndResolveOcclusion();
     RejectInvalidInputs();
     PreprocessingErrorMessage();

@@ -478,7 +478,12 @@ far threshold become zero.
 
 Depth-to-color registration divides by the transformed color-camera depth.
 If several samples hit the same z-buffer cell, the nearest positive finite
-depth wins. These changes affect geometry and visibility. See the
+depth wins. Projection and upsampling both use the actual integer z-buffer
+size. With color width `W` and grid width `G`, coordinate `u` maps to
+`floor((u + 0.5) * G / W)`. The same rule applies vertically. This covers
+the last row and column even when the nominal scale of 0.35 gives a
+fractional grid size. Registration affects visibility and texturing.
+See the
 [reproduction notes](doc/reproduce_cmu_panoptic.md#3-build) to compare with
 earlier results.
 
