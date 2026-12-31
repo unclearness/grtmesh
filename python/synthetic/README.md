@@ -65,6 +65,34 @@ python python/synthetic/make_figure.py --dataset <dataset>/dance ^
     --crop cam09:135:190,570,200,130 --crop2 cam03:70:550,290,110,110 --frame 70
 ```
 
+## Seam recovery
+
+Use a fresh `--out` directory with the updated `multiview_rgbd` executable.
+The experiment checks the OBJ header and marks new render directories
+with `.texel-center` to avoid silently reusing results from the older mapping.
+
+```
+python python/synthetic/seam_recovery.py --dataset <dataset>/dance ^
+    --runs data_out/synthetic --variant lum --json data_out/synthetic/seams.json
+```
+
+The script expects a vertical stack in reconstruction-camera order. New
+textured OBJ files declare `# grtmesh_uv texel-center`. For an untagged
+file, specify the convention used to create it.
+
+| Option | Vertical atlas mapping |
+|---|---|
+| `--uv-convention legacy` | Old band exports, where pixel zero maps to the texture edge |
+| `--uv-convention texel-center` | Untagged exports that already include the half-texel offset |
+
+The script identifies the camera from the triangle's atlas position before
+undoing the offset. It measures the saved edge midpoint on the gain grid.
+The solver uses the original projections and an inward sampling offset, so
+these statistics describe the exported mesh. Unassigned and propagated
+faces are excluded, as are projected triangles with twice the area below
+one square pixel. Each seam contributes one gain difference and both
+camera observations. Undefined statistics are written as `null`.
+
 ## Regenerate the data
 
 Requirements: Blender 4.5 LTS (tested with 4.5.5), the MPFB 2 extension and
