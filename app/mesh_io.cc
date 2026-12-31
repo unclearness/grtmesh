@@ -6,7 +6,9 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -67,8 +69,9 @@ bool WriteObj(const std::string& obj_path, const std::string& mtl_name,
     return false;
   }
 
-  ofs << "mtllib " << mtl_name << "\n"
-      << "\n";
+  ofs << "mtllib " << mtl_name << "\n";
+  if (!mesh.uvs.empty()) ofs << "# grtmesh_uv texel-center\n";
+  ofs << "\n";
 
   // vertices (no vertex colors; the trailing 1.0 is the homogeneous w)
   for (const auto& v : mesh.vertices) {
@@ -76,7 +79,8 @@ bool WriteObj(const std::string& obj_path, const std::string& mtl_name,
         << "\n";
   }
 
-  // uv
+  // Preserve the float UVs on round-trip without changing vertex formatting.
+  ofs << std::setprecision(std::numeric_limits<float>::max_digits10);
   for (const auto& vt : mesh.uvs) {
     ofs << "vt " << vt.x() << " " << vt.y() << " 0"
         << "\n";

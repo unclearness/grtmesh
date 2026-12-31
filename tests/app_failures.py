@@ -87,6 +87,10 @@ def run(root, cmu, multiview):
     textured = [x for x in base if x != "--plain"]
     check(root, "jpg", textured + ["--kinect-ids", "1"], "Mesh export failed",
           blocked="seqmesh/000001.jpg")
+    check(root, "uv", textured + ["--kinect-ids", "1"], "Kinect ids", (1,), expected_code=0)
+    obj = (root / "uv/seqmesh/000001.obj").read_text().splitlines()
+    if "# grtmesh_uv texel-center" not in obj or not any(line.startswith("vt ") for line in obj):
+        raise AssertionError("missing texel-center UV declaration or coordinates")
 
     # The missing HD frame 3 lies between two retained stride samples.
     folder = root / "seq" / "frames" / "hd_00000005"
