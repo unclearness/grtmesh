@@ -13,6 +13,7 @@
 
 #include "common/stopwatch.h"
 #include "grtmesh/input_preprocessor_kernels.cuh"
+#include "grtmesh/registration_grid.h"
 
 namespace grtmesh {
 namespace {
@@ -193,29 +194,18 @@ class InputPreprocessor::Impl {
       }
     }
 
-    // Same z-buffer size and cells as the CPU reference. Pixel x reads the
-    // cell that a point projected to its center is written to,
-    // floor((x + 0.5) * r). The last pixels are clamped if size * r is
-    // fractional.
-    const float r = kDepthInColorScale;
-    zh_ = static_cast<int>(ch_ * r);
-    zw_ = static_cast<int>(cw_ * r);
     if (!registered_) {
+      const detail::RegistrationAxis x(cw_), y(ch_);
+      zw_ = x.cells;
+      zh_ = y.cells;
       if (zw_ == 0 || zh_ == 0) {
         std::cerr << "InputPreprocessor: color image too small for the "
                      "depth-to-color z-buffer\n";
         return false;
       }
-      std::vector<int> xo(cw_), yo(ch_);
-      for (int x = 0; x < cw_; ++x) {
-        xo[x] = std::min(static_cast<int>((x + 0.5) * r), zw_ - 1);
-      }
-      for (int y = 0; y < ch_; ++y) {
-        yo[y] = std::min(static_cast<int>((y + 0.5) * r), zh_ - 1);
-      }
       if (!(x_offsets_.Allocate(cw_) && y_offsets_.Allocate(ch_) &&
-            x_offsets_.Upload(xo.data(), sizeof(int) * cw_) &&
-            y_offsets_.Upload(yo.data(), sizeof(int) * ch_))) {
+            x_offsets_.Upload(x.offsets.data(), sizeof(int) * cw_) &&
+            y_offsets_.Upload(y.offsets.data(), sizeof(int) * ch_))) {
         return false;
       }
     }
@@ -258,7 +248,6 @@ class InputPreprocessor::Impl {
         c.params.color_fy = ci.fy;
         c.params.color_cx = ci.cx;
         c.params.color_cy = ci.cy;
-        c.params.scale = r;
         const auto& m = c.depth_to_color.matrix();
         for (int i = 0; i < 3; ++i) {
           for (int j = 0; j < 3; ++j) c.params.rotation[3 * i + j] = m(i, j);

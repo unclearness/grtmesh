@@ -74,8 +74,9 @@ For the original GPU preprocessing used in the paper, check out
 [`32c4245`](https://github.com/unclearness/grtmesh/commit/32c42458dbd72d54229c9dd527aa4448f0340ca9)
 before building. The current code rounds depth coordinates directly to the
 nearest pixel, uses color-camera Z for depth registration and no longer
-shifts the registered depth by about 1.4 color pixels. This can change
-reconstructed geometry, occlusion tests and textures. Switching
+shifts the registered depth by about 1.4 color pixels. Depth undistortion
+can change geometry. The registration change affects occlusion tests and
+texture selection while leaving the depth used for fusion unchanged. Switching
 OpenCV versions alone cannot restore the old GPU behavior. Rebuild both
 the uncorrected and corrected runs at the same revision and regenerate
 their renders and common evaluation mask.

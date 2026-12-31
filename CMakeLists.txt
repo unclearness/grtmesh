@@ -138,6 +138,7 @@ set(GRTMESH_SOURCES
   src/grtmesh/input_preprocessor.cc
   src/grtmesh/input_preprocessor_kernels.cuh
   src/grtmesh/input_preprocessor_kernels.cu
+  src/grtmesh/registration_grid.h
   src/grtmesh/undistort_maps.cc
   src/grtmesh/tex/atlas_tiling.h
   src/grtmesh/tex/view_selection.cuh

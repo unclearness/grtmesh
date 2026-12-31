@@ -24,7 +24,6 @@ struct DepthToColorParams {
   float color_fx, color_fy, color_cx, color_cy;
   float rotation[9];  // row-major
   float translation[3];
-  float scale;  // z-buffer size relative to the color image
 };
 
 // Bilinear BGR8 remap (cv::INTER_LINEAR, cv::BORDER_CONSTANT 0).
@@ -38,7 +37,7 @@ void RemapDepth(const float* src, float* dst, int width, int height,
                 cudaStream_t stream);
 
 // Depth reprojected into the color image: a z-buffer of zbuffer_width x
-// zbuffer_height (scale x the color size) upsampled with nearest neighbor to
+// zbuffer_height, upsampled with nearest neighbor to
 // the color size through x_offsets / y_offsets (the cell of each pixel center).
 // `zbuffer` is scratch of zbuffer_width * zbuffer_height ints.
 void ProjectDepthToColor(const float* depth, int depth_width, int depth_height,

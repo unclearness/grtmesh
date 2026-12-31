@@ -16,6 +16,7 @@
 #include "app/mesh_io.h"
 #include "grtmesh/grtmesh.h"
 #include "opencv2/core.hpp"
+#include "src/grtmesh/registration_grid.h"
 
 namespace grtmesh::app {
 
@@ -144,6 +145,7 @@ class UndistortPreprocessor {
     cv::Mat map2;
   };
   size_t num_cameras_ = 0;
+  std::unordered_map<int, grtmesh::detail::RegistrationAxis> registration_axes_;
   std::unordered_map<CameraCalibration, UndistortMaps, CameraCalibrationHash>
       color_maps_;
   std::unordered_map<CameraCalibration, std::vector<int32_t>,

@@ -202,6 +202,43 @@ void ManyToOneProjection() {
   CheckBoth(source, expected, 64);
 }
 
+// For these samples, exactly three pixel centers per axis share the projected
+// cell floor((u + 0.5) * grid_size / image_size). Check the entire footprint.
+void RegistrationGridBoundaries() {
+  const auto check = [](const SourceFramePtr& source, int w, int h, int x0,
+                        int y0) {
+    source->color_calibration.width = w;
+    source->color_calibration.height = h;
+    source->color = cv::Mat3b(h, w, cv::Vec3b(1, 2, 3));
+    std::vector<float> expected(w * h, 0.f);
+    for (int y = y0; y < y0 + 3; ++y) {
+      for (int x = x0; x < x0 + 3; ++x) expected[y * w + x] = 3.f;
+    }
+    CheckBoth(source, expected, 1);
+  };
+
+  // The 298x168 and 179x148 grids must include the last pixel. The two
+  // nearer samples at u = w - 0.5 and v = h - 0.5 are just outside.
+  for (auto [w, h] : {std::pair{854, 480}, std::pair{512, 424}}) {
+    auto source = MakeFrame();
+    source->color_calibration.intrinsics = {4.f, 4.f, w - 1.f, h - 1.f};
+    source->depth(10, 10) = 3.f;
+    source->depth(10, 11) = 1.f;
+    source->depth(11, 10) = 2.f;
+    check(source, w, h, w - 3, h - 3);
+  }
+
+  // Xc/Zc = -1, so u = 960 - 720.5 = 239.5 lies exactly on the boundary
+  // of cells 83 and 84 in the 672x378 grid. Scaling the two terms separately
+  // can round down to the preceding cell.
+  auto source = MakeFrame();
+  source->color_calibration.intrinsics = {720.5f, 720.5f, 960.f, 540.f};
+  source->depth(10, 2) = 3.f;
+  check(source, 1920, 1080, 240, 540);
+  source->color_calibration.intrinsics.fx = 720.75f;
+  check(source, 1920, 1080, 237, 540);
+}
+
 // A registered sample covers the color pixels around its projection: the
 // upsampling must not shift the z-buffer. Cells and pixels repeat every 20 px
 // (7 cells), so shifts of the principal point over 20 px reach all sub-pixel
@@ -286,6 +323,7 @@ int main() {
     StridedDepthRemap();
     ReuseFrameBuffers();
     RegisteredSamplesAreCentered();
+    RegistrationGridBoundaries();
     ProjectAndResolveOcclusion();
     RejectInvalidInputs();
     PreprocessingErrorMessage();

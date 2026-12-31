@@ -95,18 +95,17 @@ void EnsureSize(Image& image, const grtmesh::CameraCalibration& camera) {
   }
 }
 
-// Depth reprojected into the color image: a z-buffer at `scale` of the color
-// size, then nearest-neighbor upsampling to the color size. Pixel centers are
-// integers, so pixel x covers [x - 0.5, x + 0.5). Writing and reading both use
-// cell floor((x + 0.5) * scale). cv::resize would read floor(x * scale).
+// Both projection and upsampling use the cell containing the color pixel
+// center, with each axis scaled to its actual number of z-buffer cells.
 void ProjectDepthToColor(const cv::Mat1f& depth,
                          const CameraIntrinsics& depth_intrinsics,
                          const CameraIntrinsics& color_intrinsics,
                          const Eigen::Affine3f& depth_to_color,
-                         cv::Mat1f& registered_depth, float scale) {
-  const float r = scale;
-  const int h = static_cast<int>(registered_depth.rows * r);
-  const int w = static_cast<int>(registered_depth.cols * r);
+                         cv::Mat1f& registered_depth,
+                         const grtmesh::detail::RegistrationAxis& horizontal,
+                         const grtmesh::detail::RegistrationAxis& vertical) {
+  const int w = horizontal.cells, h = vertical.cells;
+  const int cols = registered_depth.cols, rows = registered_depth.rows;
   cv::Mat1f map_depth_f = cv::Mat1f::zeros(h, w);
 
   depth.forEach([&](const float& val, const int* yx) {
@@ -124,11 +123,12 @@ void ProjectDepthToColor(const cv::Mat1f& depth,
     const float c_z = c_p[2];
     if (!(c_z > 0.f) || !std::isfinite(c_z)) return;
     // Perspective division must use Z in the target camera's frame.
-    float c_x = std::floor(c_p[0] / c_z * color_intrinsics.fx * r +
-                           (color_intrinsics.cx + 0.5f) * r);
-    float c_y = std::floor(c_p[1] / c_z * color_intrinsics.fy * r +
-                           (color_intrinsics.cy + 0.5f) * r);
+    const float x = c_p[0] / c_z * color_intrinsics.fx + color_intrinsics.cx;
+    const float y = c_p[1] / c_z * color_intrinsics.fy + color_intrinsics.cy;
+    const float c_x = (x + 0.5f) * w / cols;
+    const float c_y = (y + 0.5f) * h / rows;
 
+    // Truncation implements floor only after rejecting negative positions.
     if (!(c_y >= 0 && c_y < h && c_x >= 0 && c_x < w)) {
       return;
     }
@@ -145,16 +145,20 @@ void ProjectDepthToColor(const cv::Mat1f& depth,
     }
   });
 
-  const auto cell_of = [r](int pixel, int cells) {
-    return std::min(static_cast<int>((pixel + 0.5) * r), cells - 1);
-  };
-  std::vector<int> cell_x(registered_depth.cols);
-  for (int x = 0; x < registered_depth.cols; ++x) cell_x[x] = cell_of(x, w);
-  for (int y = 0; y < registered_depth.rows; ++y) {
-    const float* src = map_depth_f.ptr<float>(cell_of(y, h));
-    float* dst = registered_depth.ptr<float>(y);
-    for (int x = 0; x < registered_depth.cols; ++x) dst[x] = src[cell_x[x]];
-  }
+  // Expand a shared source row only once per worker range. At the start of
+  // each range, the preceding output row may still be in use by another worker.
+  cv::parallel_for_(cv::Range(0, rows), [&](const cv::Range& range) {
+    for (int y = range.start; y < range.end; ++y) {
+      float* dst = registered_depth.ptr<float>(y);
+      const int sy = vertical.offsets[y];
+      if (y > range.start && sy == vertical.offsets[y - 1]) {
+        std::copy_n(registered_depth.ptr<float>(y - 1), cols, dst);
+        continue;
+      }
+      const float* src = map_depth_f.ptr<float>(sy);
+      for (int x = 0; x < cols; ++x) dst[x] = src[horizontal.offsets[x]];
+    }
+  });
 }
 
 }  // namespace
@@ -312,6 +316,7 @@ std::vector<SourceFramePtr> MultiViewDataset::Get(uint32_t frame) const {
 bool UndistortPreprocessor::Init(
     const std::vector<SourceFramePtr>& init_frames) {
   num_cameras_ = 0;
+  registration_axes_.clear();
   color_maps_.clear();
   depth_indices_.clear();
   if (init_frames.empty() || std::find(init_frames.begin(), init_frames.end(),
@@ -322,6 +327,10 @@ bool UndistortPreprocessor::Init(
 
   for (const auto& frame : init_frames) {
     const auto& color = frame->color_calibration;
+    for (int pixels :
+         {static_cast<int>(color.width), static_cast<int>(color.height)}) {
+      if (pixels > 0) registration_axes_.try_emplace(pixels, pixels);
+    }
     if (HasDistortion(color) && !color_maps_.contains(color)) {
       auto& maps = color_maps_[color];
       BuildOpenCvUndistortMaps(color, maps.map1, maps.map2);
@@ -441,7 +450,9 @@ bool UndistortPreprocessor::Run(const std::vector<SourceFramePtr>& source,
                                frame.depth_in_color.data());
     ProjectDepthToColor(d_undistorted, frame.depth_intrinsics,
                         frame.color_intrinsics, cv_frame.depth_to_color,
-                        registered_depth, kDepthInColorScale);
+                        registered_depth,
+                        registration_axes_.at(cv_frame.color.cols),
+                        registration_axes_.at(cv_frame.color.rows));
   };
 
   // OpenMP exceptions must be caught on the throwing thread. Only failures

@@ -69,11 +69,11 @@ __global__ void FillKernel(int* buffer, int n, int value) {
 
 // Same float operations, in the same order, as ProjectDepthToColor in
 // util.cc (no FMA contraction): x = (u - cx) * z / fx, p_c = t + R p_d,
-// cell = floor(x_c / z_c * fx_c * s + (cx_c + 0.5) * s). Positive floats
+// cell = floor((u_c + 0.5) * grid_width / color_width). Positive floats
 // order like their bit patterns, so atomicMin keeps the nearest surface.
 __global__ void ZBufferKernel(const float* __restrict__ depth, int width,
                               int height, DepthToColorParams p, int* zbuffer,
-                              int zw, int zh) {
+                              int zw, int zh, int cw, int ch) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= width * height) return;
   const float val = depth[i];
@@ -93,12 +93,13 @@ __global__ void ZBufferKernel(const float* __restrict__ depth, int width,
   }
   const float cz = c[2];
   if (!(cz > 0.f) || !isfinite(cz)) return;
-  const float cx = floorf(
-      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[0], cz), p.color_fx), p.scale),
-                __fmul_rn(__fadd_rn(p.color_cx, 0.5f), p.scale)));
-  const float cy = floorf(
-      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[1], cz), p.color_fy), p.scale),
-                __fmul_rn(__fadd_rn(p.color_cy, 0.5f), p.scale)));
+  // Finish projection before scaling so terms do not round independently.
+  const float x =
+      __fadd_rn(__fmul_rn(__fdiv_rn(c[0], cz), p.color_fx), p.color_cx);
+  const float y =
+      __fadd_rn(__fmul_rn(__fdiv_rn(c[1], cz), p.color_fy), p.color_cy);
+  const float cx = __fdiv_rn(__fmul_rn(__fadd_rn(x, 0.5f), zw), cw);
+  const float cy = __fdiv_rn(__fmul_rn(__fadd_rn(y, 0.5f), zh), ch);
   if (!(cy >= 0 && cy < zh && cx >= 0 && cx < zw)) return;
   atomicMin(zbuffer + static_cast<int>(cy) * zw + static_cast<int>(cx),
             __float_as_int(cz));
@@ -139,7 +140,7 @@ void ProjectDepthToColor(const float* depth, int depth_width, int depth_height,
   FillKernel<<<Blocks(zn), kThreads, 0, stream>>>(zbuffer, zn, INT_MAX);
   ZBufferKernel<<<Blocks(depth_width * depth_height), kThreads, 0, stream>>>(
       depth, depth_width, depth_height, params, zbuffer, zbuffer_width,
-      zbuffer_height);
+      zbuffer_height, color_width, color_height);
   UpsampleKernel<<<Blocks(color_width * color_height), kThreads, 0, stream>>>(
       zbuffer, zbuffer_width, x_offsets, y_offsets, depth_in_color, color_width,
       color_height);
