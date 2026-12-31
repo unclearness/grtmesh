@@ -29,15 +29,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gain_colormap import log_gain_rgb  # noqa: E402
 
 RECON = ["cam02", "cam04", "cam06", "cam08", "cam10"]
 LUMA_BGR = np.array([0.0722, 0.7152, 0.2126])
@@ -70,6 +65,16 @@ def observed_cells(dataset: Path, name: str, frame: int, gw: int, gh: int) -> np
     """Grid cells in which camera `name` sees a surface (>= 25% valid depth)."""
     depth = cv2.imread(str(dataset / "frames" / f"{frame:06d}" / f"{name}_depth.png"), cv2.IMREAD_UNCHANGED)
     return cv2.resize((depth > 0).astype(np.float32), (gw, gh), interpolation=cv2.INTER_AREA) >= 0.25
+
+
+def log_gain_rgb(log_gain: np.ndarray, bound: float) -> np.ndarray:
+    """Map signed log gains to the blue, neutral and red colors used in the paper."""
+    if not np.isfinite(bound) or bound <= 0:
+        raise ValueError("bound must be positive and finite")
+    t = np.clip(np.asarray(log_gain) / bound, -1, 1)[..., None]
+    neutral = np.array([248, 248, 247])
+    endpoint = np.where(t < 0, [80, 150, 179], [217, 122, 89])
+    return (neutral + np.abs(t) * (endpoint - neutral)).astype(np.uint8)
 
 
 def field_image(log_gain: np.ndarray, observed: np.ndarray, size: tuple[int, int], bound: float) -> np.ndarray:

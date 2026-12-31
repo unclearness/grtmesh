@@ -488,6 +488,19 @@ an `Image` share pixels; `Clone()` makes an independent copy. Reusing the same
 output `Mesh` object from frame to frame reuses its atlas buffer; retaining
 output meshes makes the next frame take another buffer from the pool.
 
+All atlas layouts use the same UV convention. The center of atlas pixel
+`(x, y)` is `((x + 0.5) / width, 1 - (y + 0.5) / height)`. Assigned UVs
+stay between the outer texel centers of their camera, including for
+subpixel projections along the right and bottom edges. This bounds the
+base-level bilinear footprint. Mipmapped atlases may still need gutters.
+Use `face_image_coords` for the original, unclamped camera projections.
+Unassigned faces have three zero UVs.
+
+The sample apps mark textured OBJs with `# grtmesh_uv texel-center`.
+Re-render existing experiments in a fresh output directory when comparing
+versions. See [synthetic seam recovery](python/synthetic/README.md#seam-recovery)
+for reading untagged OBJ files.
+
 The atlas is packed on a host thread while the GPU stages run.
 `params.build_atlas = false` skips the atlas and UVs (geometry only);
 `params.download_face_assignments` additionally copies the per-face camera
@@ -506,6 +519,8 @@ When a Python 3 interpreter is available, CTest also exercises both apps
 with missing cameras, an empty range and blocked output paths.
 Run `uv run python tests/test_panoptic_prepare.py` to test the Python
 exporter's handling of rejected pairs, interrupted writes and stale images.
+Run `uv run python tests/test_atlas_uv.py` for UV decoding, cache compatibility,
+seam statistics and the gain palette.
 
 `app/mesh_io.cc` (`grtmesh::app::SaveAsObj`) shows how to write the result as OBJ +
 MTL + JPG.

@@ -29,6 +29,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import eval_metrics as E  # noqa: E402
+if __package__:
+    from .atlas_uv import check_cached_meshes
+else:
+    from atlas_uv import check_cached_meshes
 
 RECON_CAMERAS = "cam02,cam04,cam06,cam08,cam10"
 HELD_OUT = ["cam01", "cam03", "cam05", "cam07", "cam09"]
@@ -77,6 +81,8 @@ def main() -> None:
     for name in names:
         run_dir = out / name
         mesh_dir = run_dir / "mesh"
+        render_dir = run_dir / "render"
+        check_cached_meshes(mesh_dir, render_dir, start, end)
         if not (mesh_dir / f"{end - 1:06d}.obj").exists():
             run_dir.mkdir(parents=True, exist_ok=True)
             cmd = [str(args.exe), str(datasets[name]), str(run_dir), "--cameras", RECON_CAMERAS,
@@ -88,7 +94,8 @@ def main() -> None:
             print("[recon]", " ".join(cmd), flush=True)
             with (run_dir / "stdout.log").open("w") as log:
                 subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True)
-        render_dir = run_dir / "render"
+            # Also catch a stale executable writing untagged OBJs into a new run.
+            check_cached_meshes(mesh_dir, render_dir, start, end)
         if not (render_dir / HELD_OUT[-1] / f"{end - 1:06d}.png").exists():
             cmd = [sys.executable, str(Path(__file__).resolve().parents[1] / "render_geoms.py"),
                    "--cameras_json", str(args.dataset / "cameras.json"),
@@ -97,6 +104,7 @@ def main() -> None:
             print("[render]", " ".join(cmd), flush=True)
             with (run_dir / "render.log").open("w") as log:
                 subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True)
+            (render_dir / ".texel-center").touch()
 
     lp = E.LPIPSComputer(net="alex", device=args.device)
     acc = {k: {"psnr": [], "ssim": [], "lpips": []} for k in names}

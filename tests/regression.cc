@@ -232,6 +232,107 @@ void ProjectionIsolation() {
             "camera parameters leaked across instances");
 }
 
+// Project one triangle at pixel centers and one at fractional positions per
+// camera. Projections past the last pixel center remain valid for assignment,
+// but their UVs must stay on that camera's tile.
+void AtlasUvsAddressTexelCenters() {
+  using grtmesh::tex::AtlasLayout;
+  constexpr int kW = 64, kH = 48;
+  constexpr float kFocal = 64.f;
+  const Eigen::Vector2f pixels[] = {{0, 0},          {63, 5},
+                                    {7, 47},         {63.25f, 5.75f},
+                                    {7.25f, 47.75f}, {14.375f, 12.625f}};
+  for (int num : {1, 2, 3}) {
+    // Only camera k sees the two faces at depth z.
+    std::vector<grtmesh::RgbdFramePtr> frames;
+    std::vector<grtmesh::ColorImage> images;
+    std::vector<float3> points, face_normals;
+    std::vector<int> indices;
+    for (int k = 0; k < num; ++k) {
+      const float z = 1.f + 0.5f * k;
+      auto f = std::make_shared<grtmesh::RgbdFrame>();
+      f->color_intrinsics = {kFocal, kFocal, 32.f, 24.f};
+      f->depth_in_color = grtmesh::DepthImage::Create(kW, kH);
+      std::fill_n(f->depth_in_color.data(), kW * kH, z);
+      frames.push_back(f);
+      images.push_back(grtmesh::ColorImage::Create(kW, kH));
+      for (int i = 0; i < kW * kH; ++i) {
+        images[k].data()[i * 3] = static_cast<uint8_t>(i % kW);
+        images[k].data()[i * 3 + 1] = static_cast<uint8_t>(i / kW);
+        images[k].data()[i * 3 + 2] = static_cast<uint8_t>(k);
+      }
+      for (const auto& p : pixels) {
+        indices.push_back(static_cast<int>(points.size()));
+        points.push_back(make_float3((p[0] - 32.f) / kFocal * z,
+                                     (p[1] - 24.f) / kFocal * z, z));
+      }
+      face_normals.insert(face_normals.end(), 2, make_float3(0, 0, -1));
+    }
+    // An additional back-facing triangle cannot be assigned.
+    indices.insert(indices.end(), {0, 2, 1});
+    face_normals.push_back(make_float3(0, 0, 1));
+    const int num_faces = 2 * num + 1;
+    grtmesh::tex::ViewSelector selector;
+    selector.Init(
+        num_faces, kW, kH,
+        std::vector<grtmesh::CameraIntrinsics>(num,
+                                               frames[0]->color_intrinsics),
+        std::vector<Eigen::Affine3f>(num, Eigen::Affine3f::Identity()),
+        std::vector<Eigen::Vector3f>(num, Eigen::Vector3f(0, 0, 1)));
+    DeviceData<float3> vertices(points), normals(face_normals);
+    DeviceData<int> faces(indices);
+    selector.AssignViews(frames, vertices.ptr, faces.ptr, normals.ptr,
+                         num_faces, .1f, 80.f, 0);
+    std::vector<int32_t> ids;
+    selector.DownloadFaceCameraIds(ids);
+    Require(ids.back() == grtmesh::kNoCamera, "back face must be unassigned");
+    for (auto layout : {AtlasLayout::kVertical, AtlasLayout::kHorizontal,
+                        AtlasLayout::kTile}) {
+      const auto tiling = grtmesh::tex::MakeAtlasTiling(layout, num, kW, kH);
+      selector.GenerateAtlasUvs(tiling);
+      std::vector<Eigen::Vector2f> uvs;
+      std::vector<Eigen::Vector3i> uv_faces;
+      selector.DownloadAtlasUvs(uvs, uv_faces);
+      std::vector<std::array<Eigen::Vector2f, 3>> projected;
+      selector.DownloadFaceImageCoords(projected);
+      for (int i = 0; i < 3; ++i)
+        Require(uvs[uv_faces.back()[i]].isZero(0.f),
+                "unassigned UV must be zero");
+      grtmesh::ColorImage atlas;
+      Require(grtmesh::tex::PackAtlas(images, atlas, layout), "pack atlas");
+      for (int face = 0; face < 2 * num; ++face) {
+        const int k = face / 2;
+        const int2 origin = tiling.Origin(k);
+        Require(ids[face] == k, "each face must take the camera that sees it");
+        for (int i = 0; i < 3; ++i) {
+          const auto& p = pixels[(face % 2) * 3 + i];
+          Require((projected[face][i] - p).norm() < 1e-5f,
+                  "UV generation must preserve the original projection");
+          const Eigen::Vector2f uv = uvs[uv_faces[face][i]];
+          const double x = static_cast<double>(uv.x()) * atlas.width;
+          const double y = (1. - uv.y()) * atlas.height;
+          const float sx = std::min(p.x(), kW - 1.f);
+          const float sy = std::min(p.y(), kH - 1.f);
+          Require(
+              std::abs(x - origin.x - sx - .5) < 1e-5 &&
+                  std::abs(y - origin.y - sy - .5) < 1e-5,
+              "UV must preserve subpixels and clamp at outer texel centers");
+          Require(x >= origin.x + .5 && x <= origin.x + kW - .5 &&
+                      y >= origin.y + .5 && y <= origin.y + kH - .5,
+                  "bilinear lookup must stay within one camera");
+          const int tx = static_cast<int>(std::floor(x));
+          const int ty = static_cast<int>(std::floor(y));
+          const uint8_t* texel =
+              atlas.data() + (static_cast<size_t>(ty) * atlas.width + tx) * 3;
+          Require(texel[0] == std::round(sx) && texel[1] == std::round(sy) &&
+                      texel[2] == k,
+                  "UV must address the texel of the projected pixel");
+        }
+      }
+    }
+  }
+}
+
 void RetainedAtlasAndMesherSwitch() {
   using grtmesh::Mesh;
   using grtmesh::Mesher;
@@ -516,10 +617,12 @@ int main() {
     RetainedCorrectionModesAndLayouts();
     ContextIsolation();
     ProjectionIsolation();
+    AtlasUvsAddressTexelCenters();
     RetainedAtlasAndMesherSwitch();
     PlainTexturedTransition();
     std::cout << "PASS: color maps = OpenCV, input preprocessing, "
-                 "nearest depth remap, context isolation, EMA reset, "
+                 "nearest depth remap, texel-center UVs, context isolation, "
+                 "EMA reset, "
                  "retained atlas, interleaved Meshers, "
                  "plain/textured transitions\n";
     return 0;
