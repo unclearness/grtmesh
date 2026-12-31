@@ -6,9 +6,12 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -16,6 +19,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -26,6 +30,14 @@
 #include "grtmesh/grtmesh.h"
 
 namespace {
+
+bool ParseSkipRange(const std::string& text, uint32_t& first, uint32_t& last) {
+  const char* end = text.data() + text.size();
+  const auto lo = std::from_chars(text.data(), end, first);
+  if (lo.ec != std::errc{} || lo.ptr == end || *lo.ptr != '-') return false;
+  const auto hi = std::from_chars(lo.ptr + 1, end, last);
+  return hi.ec == std::errc{} && hi.ptr == end && first <= last;
+}
 
 void PrintUsage() {
   std::cout
@@ -46,6 +58,8 @@ void PrintUsage() {
          "  --end-frame N               exclusive end HD frame\n"
          "  --max-frames N\n"
          "  --frame-stride N\n"
+         "  --skip-frames A-B          omit HD frames A through B (inclusive,\n"
+         "                             repeatable). Restart EMA after gaps.\n"
          "  --no-save-mesh\n"
          "  --plain                   geometry-only pipeline (no texture "
          "stages)\n"
@@ -99,13 +113,14 @@ using grtmesh::app::SavePointCloud;
 using grtmesh::app::SetHostThreadCount;
 using grtmesh::app::SourceFramePtr;
 using grtmesh::app::Stopwatch;
+using grtmesh::app::TryPreprocess;
 using grtmesh::app::UndistortPreprocessor;
 using grtmesh::app::Zfill;
 using grtmesh::tex::ColorCorrectionConfig;
 
 const int kOtherAppsThreadsNum = 2;  // For other apps on the PC
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) try {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--help" || a == "-h") {
@@ -131,6 +146,7 @@ int main(int argc, char* argv[]) {
   grtmesh::app::ApplyColorCorrectionEnvironment(color_correction_config);
   int cli_start_frame = -1, cli_end_frame = -1, cli_max_frames = -1;
   int cli_frame_stride = 1;
+  std::vector<std::pair<uint32_t, uint32_t>> skip_ranges;
   bool cli_save_mesh = true;
   bool cli_plain = false;
   bool cli_profile_cuda = false;
@@ -159,6 +175,13 @@ int main(int argc, char* argv[]) {
       cli_max_frames = std::stoi(next());
     } else if (a == "--frame-stride" && i + 1 < argc) {
       cli_frame_stride = std::max(1, std::stoi(next()));
+    } else if (a == "--skip-frames") {
+      uint32_t first = 0, last = 0;
+      if (i + 1 >= argc || !ParseSkipRange(next(), first, last)) {
+        std::cerr << "Expected --skip-frames A-B with 0 <= A <= B\n";
+        return 1;
+      }
+      skip_ranges.emplace_back(first, last);
     } else if (a == "--no-save-mesh") {
       cli_save_mesh = false;
     } else if (a == "--plain") {
@@ -188,6 +211,13 @@ int main(int argc, char* argv[]) {
   }
   if (!(cli_occlusion_threshold > 0.f)) {
     std::cerr << "Occlusion threshold must be positive\n";
+    return 1;
+  }
+  const int64_t start = cli_start_frame >= 0 ? cli_start_frame : 1;
+  int64_t end = cli_end_frame >= 0 ? cli_end_frame : start + 1;
+  if (cli_max_frames > 0) end = start + cli_max_frames;
+  if (end <= start) {
+    std::cerr << "No frames to process in [" << start << ", " << end << ")\n";
     return 1;
   }
   std::cout << "plain=" << cli_plain
@@ -230,7 +260,8 @@ int main(int argc, char* argv[]) {
   // Timestamp used for the per-run timing log name
   ss << std::put_time(std::localtime(&now_c), "%Y%m%d_%H%M%S");
 
-  std::ofstream outputfile(out_dir + ss.str() + ".csv");
+  const std::string timing_path = out_dir + ss.str() + ".csv";
+  std::ofstream outputfile(timing_path);
   outputfile << "frame,all,host2device,tsdf,mc,denoise,texture,device2host,"
                 "misc,texture_only,inpaint,cc_added_ms,cc_seam_before,cc_seam_"
                 "after,gpu_mem_used_mb,pipeline_wall_ms,preprocess_ms,vertices,"
@@ -244,46 +275,69 @@ int main(int argc, char* argv[]) {
                 "cc_atlas_upload_ms,cc_atlas_download_ms,"
                 "atlas_final_download_ms"
              << std::endl;
+  if (!outputfile) {
+    std::cerr << "Cannot write timing file " << timing_path << '\n';
+    return 1;
+  }
 
-  int start = cli_start_frame >= 0 ? cli_start_frame : 1;
-  int end = cli_end_frame >= 0 ? cli_end_frame : start + 1;
-  if (cli_max_frames > 0) end = start + cli_max_frames;
-  for (int idx = start; idx < end; idx += cli_frame_stride) {
-    if (!dataset.Has(static_cast<uint32_t>(idx))) {
+  // Filter the requested HD numbers after applying stride. Keep the original
+  // IDs for filenames and timings, and use dense slots for the preload arrays.
+  std::vector<uint32_t> frame_ids;
+  for (int64_t frame = start; frame < end; frame += cli_frame_stride) {
+    const auto idx = static_cast<uint32_t>(frame);
+    if (std::any_of(skip_ranges.begin(), skip_ranges.end(),
+                    [idx](const auto& range) {
+                      return range.first <= idx && idx <= range.second;
+                    })) {
+      std::cerr << "Skipping explicitly excluded HD frame " << idx << '\n';
+      continue;
+    }
+    if (!dataset.Has(idx)) {
       const std::vector<uint32_t>& numbers = dataset.frame_numbers();
       std::cerr << "HD frame " << idx << " is not in " << image_dir
                 << " (exported: " << numbers.front() << ".." << numbers.back()
                 << ", " << numbers.size() << " frames)" << std::endl;
       return 1;
     }
+    frame_ids.push_back(idx);
+  }
+  if (frame_ids.empty()) {
+    std::cerr << "No frames left after exclusions\n";
+    return 1;
   }
 
   // Input frames: read + decoded per frame, or all at once before the loop
   // (--preload) so the timed loop starts from images in host memory.
   std::vector<std::vector<SourceFramePtr>> preloaded;
   std::vector<double> preload_ms;
-  auto slot = [&](uint32_t idx) { return (idx - start) / cli_frame_stride; };
+  std::vector<std::exception_ptr> preload_errors;  // rethrown by get_source
   if (cli_preload) {
-    const int count = (end - start + cli_frame_stride - 1) / cli_frame_stride;
+    const int64_t count = static_cast<int64_t>(frame_ids.size());
     preloaded.resize(count);
     preload_ms.resize(count);
+    preload_errors.resize(count);
     Stopwatch preload_watch;
 #pragma omp parallel for schedule(dynamic) num_threads(32)
-    for (int k = 0; k < count; ++k) {
+    for (int64_t k = 0; k < count; ++k) {
       Stopwatch watch;
-      preloaded[k] = dataset.Get(start + k * cli_frame_stride);
+      try {
+        preloaded[k] = dataset.Get(frame_ids[k]);
+      } catch (...) {
+        preload_errors[k] = std::current_exception();
+      }
       preload_ms[k] = watch.ElapsedMs();
     }
     std::cout << "preloaded " << count << " frames in "
               << preload_watch.ElapsedMs() / 1000.0 << " s" << std::endl;
   }
-  auto get_source = [&](uint32_t idx, double& decode_ms) {
+  auto get_source = [&](size_t slot, double& decode_ms) {
     if (cli_preload) {
-      decode_ms = preload_ms[slot(idx)];
-      return preloaded[slot(idx)];
+      if (preload_errors[slot]) std::rethrow_exception(preload_errors[slot]);
+      decode_ms = preload_ms[slot];
+      return preloaded[slot];
     }
     Stopwatch watch;
-    std::vector<SourceFramePtr> source = dataset.Get(idx);
+    std::vector<SourceFramePtr> source = dataset.Get(frame_ids[slot]);
     decode_ms = watch.ElapsedMs();
     return source;
   };
@@ -295,30 +349,41 @@ int main(int argc, char* argv[]) {
   InputPreprocessor::DeviceFrames device_slots[2];
   InputPreprocessor::DeviceFrames* device_slot = &device_slots[0];
   InputPreprocessor::DeviceFrames* next_device_slot = &device_slots[1];
+  // Point cloud export needs host depth pixels. Only download them when
+  // requested. The normal GPU path keeps the images on the device.
+  const bool device_only = cli_gpu_preprocess && !cli_save_point_cloud;
   auto preprocess = [&](const std::vector<SourceFramePtr>& source,
                         std::vector<RgbdFramePtr>& out,
                         InputPreprocessor::DeviceFrames& device,
                         InputPreprocessor::Timing* timing) {
     if (!cli_gpu_preprocess) return cpu_preprocessor.Run(source, out);
     gpu_preprocessor.options.staging_threads = preprocess_thread_count;
-    const bool ok =
-        gpu_preprocessor.Run(grtmesh::app::ToSensorFrames(source), out, device);
+    const auto sensors = grtmesh::app::ToSensorFrames(source);
+    const bool ok = device_only ? gpu_preprocessor.Run(sensors, out, device)
+                                : gpu_preprocessor.Run(sensors, out);
     if (timing != nullptr) *timing = gpu_preprocessor.last_timing();
     return ok;
   };
-  double first_decode_ms = 0;
-  const std::vector<SourceFramePtr> first_source =
-      get_source(start, first_decode_ms);
-  if (!(cli_gpu_preprocess
-            ? gpu_preprocessor.Init(grtmesh::app::ToSensorFrames(first_source))
-            : cpu_preprocessor.Init(first_source))) {
-    std::cerr << "Preprocessor initialization failed" << std::endl;
+  std::vector<RgbdFramePtr> next_frames;
+  std::vector<RgbdFramePtr> frames;
+  std::string error;
+  const auto first_step = [&]() {
+    double decode_ms = 0;
+    const std::vector<SourceFramePtr> source = get_source(0, decode_ms);
+    if (!(cli_gpu_preprocess
+              ? gpu_preprocessor.Init(grtmesh::app::ToSensorFrames(source))
+              : cpu_preprocessor.Init(source))) {
+      std::cerr << "Preprocessor initialization failed" << std::endl;
+      return false;
+    }
+    return preprocess(source, next_frames, *next_device_slot, nullptr) &&
+           preprocess(source, frames, *device_slot, nullptr);
+  };
+  if (!TryPreprocess(first_step, error)) {
+    std::cerr << "Preprocessing failed for frame " << frame_ids.front() << error
+              << '\n';
     return 1;
   }
-  std::vector<RgbdFramePtr> next_frames;
-  preprocess(first_source, next_frames, *next_device_slot, nullptr);
-  std::vector<RgbdFramePtr> frames;
-  preprocess(first_source, frames, *device_slot, nullptr);
 
   VolumeParams volume_params;
   if (cli_volume_preset == "wide") {
@@ -354,7 +419,11 @@ int main(int argc, char* argv[]) {
   size_t gpu_free_before_init = 0, gpu_total = 0;
   cudaMemGetInfo(&gpu_free_before_init, &gpu_total);
   Mesher mesher;
-  mesher.Init(volume_params, frames);
+  if (!mesher.Init(volume_params, frames)) {
+    std::cerr << "Mesher initialization failed for frame " << frame_ids.front()
+              << '\n';
+    return 1;
+  }
   {
     size_t gpu_free_after_init = 0, gpu_total2 = 0;
     cudaMemGetInfo(&gpu_free_after_init, &gpu_total2);
@@ -388,6 +457,9 @@ int main(int argc, char* argv[]) {
         static_cast<float>(std::atof(oth)) * resolution.minCoeff();
   }
   params.color_correction = color_correction_config;
+  if (!color_correction_config.gain_dump_dir.empty()) {
+    std::filesystem::create_directories(color_correction_config.gain_dump_dir);
+  }
 
   grtmesh::app::SetHostThreadCount(
       std::max(1u, std::thread::hardware_concurrency() - kOtherAppsThreadsNum -
@@ -398,56 +470,96 @@ int main(int argc, char* argv[]) {
   // downloads write into already-touched memory (a fresh Mesh costs ~2 ms
   // of first-touch page faults per frame on ~0.6 M-face meshes).
   Mesh mesh;
-  for (uint32_t idx = start; idx < end; idx += stride) {
+  for (size_t slot = 0; slot < frame_ids.size(); ++slot) {
+    const uint32_t idx = frame_ids[slot];
     Stopwatch frame_watch;
     double prepro_time = 0, decode_time = 0, undistort_time = 0;
     double e2e_time = -1;
     InputPreprocessor::Timing gpu_timing;
-    std::thread preprocess_thread;
+    bool next_ok = true;
+    std::jthread preprocess_thread;
     if (cli_serial) {
       // Latency of one frame: preprocessing + reconstruction, back to back.
-      const std::vector<SourceFramePtr> source = get_source(idx, decode_time);
-      Stopwatch undistort;
-      preprocess(source, frames, *device_slot, &gpu_timing);
-      undistort_time = undistort.ElapsedMs();
+      const auto step = [&]() {
+        const std::vector<SourceFramePtr> source =
+            get_source(slot, decode_time);
+        Stopwatch undistort;
+        const bool ok = preprocess(source, frames, *device_slot, &gpu_timing);
+        undistort_time = undistort.ElapsedMs();
+        return ok;
+      };
+      if (!TryPreprocess(step, error)) {
+        std::cerr << "Preprocessing failed for frame " << idx << error << '\n';
+        return 1;
+      }
       prepro_time = undistort_time;
     } else {
       // Preprocess the next frame on another thread while this one is
       // reconstructed (decode/undistort times are those of the next frame).
-      preprocess_thread = std::thread([&]() {
+      preprocess_thread = std::jthread([&]() {
         Stopwatch preprocessing;
-        if (idx + stride < static_cast<uint32_t>(end)) {
-          const std::vector<SourceFramePtr> source =
-              get_source(idx + stride, decode_time);
-          Stopwatch undistort;
-          preprocess(source, next_frames, *next_device_slot, &gpu_timing);
-          undistort_time = undistort.ElapsedMs();
+        if (slot + 1 < frame_ids.size()) {
+          const auto step = [&]() {
+            const std::vector<SourceFramePtr> source =
+                get_source(slot + 1, decode_time);
+            Stopwatch undistort;
+            const bool ok =
+                preprocess(source, next_frames, *next_device_slot, &gpu_timing);
+            undistort_time = undistort.ElapsedMs();
+            return ok;
+          };
+          next_ok = TryPreprocess(step, error);
         }
         prepro_time = preprocessing.ElapsedMs();
       });
     }
 
-    if (cli_save_point_cloud) {
-      SavePointCloud(out_dir + "pc.ply", frames);
+    // Match a new invocation at each gap. Init resets both EMA history
+    // and the diagnostic gain counter, so keep later dumps separate.
+    if (slot > 0 && idx - frame_ids[slot - 1] != stride) {
+      if (!mesher.Init(volume_params, frames)) {
+        std::cerr << "Mesher restart failed for frame " << idx << '\n';
+        return 1;
+      }
+      if (!color_correction_config.gain_dump_dir.empty()) {
+        const auto dir =
+            std::filesystem::path(color_correction_config.gain_dump_dir) /
+            ("segment_" + Zfill(idx, 6));
+        std::filesystem::create_directories(dir);
+        params.color_correction.gain_dump_dir = dir.string();
+      }
+    }
+
+    if (cli_save_point_cloud && !SavePointCloud(out_dir + "pc.ply", frames)) {
+      std::cerr << "Point cloud export failed for frame " << idx << '\n';
+      return 1;
     }
 
     FrameReport report;
     Stopwatch watch;
     const grtmesh::DeviceRgbdBatch device_images = device_slot->batch();
-    mesher.Process(frames, params, mesh, &report,
-                   cli_gpu_preprocess ? &device_images : nullptr);
+    const bool ok = mesher.Process(frames, params, mesh, &report,
+                                   device_only ? &device_images : nullptr);
     const double all_time = watch.ElapsedMs();
     if (cli_serial) e2e_time = undistort_time + all_time;
 
     if (preprocess_thread.joinable()) {
       preprocess_thread.join();
-      // Hand the preprocessed frames over without copying pixels.
-      std::swap(frames, next_frames);
-      std::swap(device_slot, next_device_slot);
+      if (next_ok) {
+        // Hand the preprocessed frames over without copying pixels.
+        std::swap(frames, next_frames);
+        std::swap(device_slot, next_device_slot);
+      }
+    }
+    if (!ok) {
+      std::cerr << "Reconstruction failed for frame " << idx << '\n';
+      return 1;
     }
 
-    if (cli_save_mesh) {
-      SaveAsObj(out_dir + "mesh/" + Zfill(idx, 6) + ".obj", mesh);
+    if (cli_save_mesh &&
+        !SaveAsObj(out_dir + "mesh/" + Zfill(idx, 6) + ".obj", mesh)) {
+      std::cerr << "Mesh export failed for frame " << idx << '\n';
+      return 1;
     }
 
     const grtmesh::StageTimings& t = report.timings;
@@ -493,8 +605,22 @@ int main(int argc, char* argv[]) {
                << report.detailed.atlas_device_assemble_ms << ","
                << cc.atlas_upload_ms << "," << cc.atlas_download_ms << ","
                << report.detailed.atlas_final_download_ms << std::endl;
+    if (!outputfile) {
+      std::cerr << "Cannot write timing file " << timing_path << '\n';
+      return 1;
+    }
+
+    // Stop only after this frame's mesh and timings are saved.
+    if (!next_ok) {
+      std::cerr << "Preprocessing failed for frame " << frame_ids[slot + 1]
+                << error << '\n';
+      return 1;
+    }
   }
 
   if (cli_profile_cuda) cudaProfilerStop();
   return 0;
+} catch (const std::exception& e) {
+  std::cerr << "cmu_panoptic: " << e.what() << '\n';
+  return 1;
 }

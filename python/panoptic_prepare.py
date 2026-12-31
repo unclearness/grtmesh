@@ -28,6 +28,11 @@ Steps (all run by default, select with --steps):
 frame numbers (hd_NNNNNNNN), so a partial export (--hd_start/--hd_end) works
 as long as it covers the reconstructed range.
 
+Each export replaces the frame's accepted Kinect list. It removes rejected
+RGB/depth pairs and invalidates the cached undistorted RGB for the requested
+cameras. Include all required Kinects when refreshing a frame, then regenerate
+ground truth if running the steps separately.
+
 The outputs are byte-identical to the exports used for the paper
 (produced with OpenCV 4.11 and an ffmpeg 2026 build; ffmpeg only writes its
 version into the intermediate JPEG comment).
@@ -44,12 +49,18 @@ import argparse
 import json
 import shutil
 import subprocess
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
+
+if __package__:
+    from .panoptic_meta import accepted_kinects
+else:
+    from panoptic_meta import accepted_kinects
 
 DEPTH_WIDTH, DEPTH_HEIGHT = 512, 424
 PANEL = 50  # Kinect panel index in the Panoptic file names
@@ -98,10 +109,24 @@ def extract_kinect_images(seq_dir: Path, kinect_ids: list[int], overwrite: bool)
             print(f"[extract] {out_dir} exists, skipped (--overwrite to redo)")
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
-        cmd = ["ffmpeg", "-y", "-i", str(mp4), "-vsync", "0", "-q:v", "2",
-               "-threads", "0", str(out_dir / f"{PANEL}_{k:02d}_%08d.jpg")]
-        print("[extract]", " ".join(cmd))
-        subprocess.run(cmd, check=True)
+        # Stage a fresh sequence. A shorter re-extraction must not leave
+        # numbered JPEGs from the tail of the previous video in the input.
+        prefix = f"{PANEL}_{k:02d}_"
+        pattern = prefix + "[0-9]" * 8 + ".jpg"
+        with tempfile.TemporaryDirectory(dir=out_dir) as work:
+            staging = Path(work)
+            cmd = ["ffmpeg", "-y", "-i", str(mp4), "-vsync", "0", "-q:v", "2",
+                   "-threads", "0", str(staging / f"{prefix}%08d.jpg")]
+            print("[extract]", " ".join(cmd))
+            subprocess.run(cmd, check=True)
+            if not (staging / f"{prefix}00000001.jpg").is_file():
+                raise RuntimeError(f"No frames extracted from {mp4}")
+            if overwrite:
+                for previous in out_dir.glob(pattern):
+                    if previous.is_file() and not (staging / previous.name).exists():
+                        previous.unlink()
+            for image in staging.glob(pattern):
+                image.replace(out_dir / image.name)
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +147,24 @@ def median_dt(times: np.ndarray) -> float:
     dt = np.diff(times)
     dt = dt[np.isfinite(dt)]
     return float(np.median(dt)) if dt.size > 0 else 0.0
+
+
+def write_meta(frame_dir: Path, meta: dict) -> None:
+    # Readers must never see half-written JSON or a missing record during a refresh.
+    tmp = frame_dir / "meta.json.tmp"
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(frame_dir / "meta.json")
+
+
+def write_image(path: Path, image: np.ndarray) -> None:
+    # Keep the final extension so OpenCV uses the same codec.
+    tmp = path.with_suffix(".tmp" + path.suffix)
+    try:
+        if not cv2.imwrite(str(tmp), image):
+            raise OSError(f"Failed to write {path}")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def export_rgbd(seq_dir: Path, out_dir: Path, kinect_ids: list[int],
@@ -170,13 +213,28 @@ def export_rgbd(seq_dir: Path, out_dir: Path, kinect_ids: list[int],
         frame_dir = frames_out / f"hd_{hd_idx:08d}"
         frame_dir.mkdir(parents=True, exist_ok=True)
         picks: list[KinectPick] = []
+        # Invalidate the previous record before replacing any images. A failed
+        # or interrupted export cannot leave a successful pick for a mixed pair.
+        meta = {"seq_name": seq, "hd_index_0based": hd_idx, "hd_univ_time": t,
+                "gate_mode": "none", "thresholds": thresholds, "picks": []}
+        write_meta(frame_dir, meta)
 
         for k in kinect_ids:
+            rgb_dst = frame_dir / f"k{k:02d}_rgb.jpg"
+            depth_dst = frame_dir / f"k{k:02d}_depth.png"
+            # A previously undistorted image is no longer a valid GT cache.
+            (frame_dir / f"k{k:02d}_rgb.jpg.undist.jpg").unlink(missing_ok=True)
+
+            def discard_pair() -> None:
+                rgb_dst.unlink(missing_ok=True)
+                depth_dst.unlink(missing_ok=True)
+
             node = f"KINECTNODE{k}"
             try:
                 color_times = np.asarray(ksync["kinect"]["color"][node]["univ_time"], dtype=np.float64)
                 depth_times = np.asarray(ksync["kinect"]["depth"][node]["univ_time"], dtype=np.float64)
             except KeyError:
+                discard_pair()
                 picks.append(KinectPick(k, False, "Missing sync entry", *([None] * 9)))
                 continue
 
@@ -195,6 +253,7 @@ def export_rgbd(seq_dir: Path, out_dir: Path, kinect_ids: list[int],
                                   rgb_path, depth_path)
 
             def reject(reason: str) -> None:
+                discard_pair()
                 print(f"[DEBUG] Kinect {k}: {reason}")
                 picks.append(pick(False, reason, str(rgb_src), str(depth_dat)))
 
@@ -220,18 +279,17 @@ def export_rgbd(seq_dir: Path, out_dir: Path, kinect_ids: list[int],
                 reject(f"Depth read failed: {e}")
                 continue
 
-            rgb_dst = frame_dir / f"k{k:02d}_rgb.jpg"
-            depth_dst = frame_dir / f"k{k:02d}_depth.png"
-            cv2.imwrite(str(rgb_dst), rgb)
-            cv2.imwrite(str(depth_dst), depth)
+            try:
+                write_image(rgb_dst, rgb)
+                write_image(depth_dst, depth)
+            except (OSError, cv2.error):
+                discard_pair()
+                raise
             picks.append(pick(True, "OK", str(rgb_dst.relative_to(out_dir)),
                               str(depth_dst.relative_to(out_dir))))
 
-        meta = {"seq_name": seq, "hd_index_0based": hd_idx, "hd_univ_time": t,
-                "gate_mode": "none", "thresholds": thresholds,
-                "picks": [asdict(p) for p in picks]}
-        (frame_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2),
-                                             encoding="utf-8")
+        meta["picks"] = [asdict(p) for p in picks]
+        write_meta(frame_dir, meta)
         ok_count = sum(1 for p in picks if p.ok)
         print(f"[export] hd {hd_idx} (t={t:.3f}): {ok_count}/{len(picks)} Kinects")
 
@@ -250,16 +308,19 @@ def undistort_ground_truth(out_dir: Path, kinect_ids: list[int], hd_start: int,
         hd_idx = int(frame_dir.name[3:])
         if hd_idx < hd_start or (hd_end is not None and hd_idx >= hd_end):
             continue
+        accepted = accepted_kinects(frame_dir)
         for k in kinect_ids:
             src = frame_dir / f"k{k:02d}_rgb.jpg"
             dst = frame_dir / f"k{k:02d}_rgb.jpg.undist.jpg"
+            if accepted is not None and k not in accepted:
+                continue
             if not src.exists() or (dst.exists() and not overwrite):
                 continue
             s = sensors[k - 1]
             K = np.array(s["K_color"], dtype=np.float64)
             D = np.array(s["distCoeffs_color"], dtype=np.float64).flatten()
             img = cv2.imread(str(src), cv2.IMREAD_COLOR)
-            cv2.imwrite(str(dst), cv2.undistort(img, K, D, None, newCameraMatrix=K))
+            write_image(dst, cv2.undistort(img, K, D, None, newCameraMatrix=K))
         print(f"[gt] {frame_dir.name}")
 
 

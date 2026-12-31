@@ -50,6 +50,18 @@ Three steps, each also available alone through `--steps`:
 3. `gt`: undistorted color of the held-out Kinects 1,3,5,7,9 for HD frames
    400-699 (`kKK_rgb.jpg.undist.jpg`), the ground truth of step 6.
 
+Re-exporting a frame replaces its sync record. Each requested Kinect's cached
+undistorted RGB is invalidated. Run `gt` again after an export-only refresh.
+Rejected pairs lose both generated images, and an interrupted export leaves
+no accepted picks for that frame. Export all cameras needed for a given
+frame together. A later subset export leaves the other cameras' files alone
+but they are no longer listed as valid in `meta.json`. Keep the sync records
+with the images. Legacy directories without these records cannot distinguish
+an older image from a current one.
+Finish preparing a sequence before starting reconstruction or evaluation.
+When replacing a source video, use `--overwrite` to re-extract its frames.
+This also removes obsolete numbered JPEGs beyond the new video length.
+
 The paper uses HD frames 400-699 (held-out evaluation) and 400-2399 (runtime,
 free-view videos); `--hd_start 400 --hd_end 2400` is enough. Frame numbers on
 the `cmu_panoptic` command line are HD frame numbers. The outputs are
@@ -57,6 +69,15 @@ byte-identical to the exports used for the paper (verified on frames
 400-402 of both sequences with OpenCV 4.11).
 
 ## 3. Build
+
+For the original GPU preprocessing used in the paper, check out
+[`32c4245`](https://github.com/unclearness/grtmesh/commit/32c42458dbd72d54229c9dd527aa4448f0340ca9)
+before building. The current code rounds depth coordinates directly to the
+nearest pixel and uses color-camera Z for depth registration. This can
+change reconstructed geometry, occlusion tests and textures. Switching
+OpenCV versions alone cannot restore the old GPU behavior. Rebuild both
+the uncorrected and corrected runs at the same revision and regenerate
+their renders and common evaluation mask.
 
 See [README.md](../README.md#configure-and-build-windows). The executable is
 `bin/Release/cmu_panoptic.exe`.
@@ -93,6 +114,16 @@ GPU preprocessing, reconstruction and texturing; file reading is excluded).
 The paper's numbers come from a Visual Studio 2022 build (MSVC 14.44) with
 CUDA 13.2; the default Visual Studio 2026 build produces the same geometry but
 its runtimes may differ slightly. Free-view videos: reconstruct 400-2399 (the EMA is on by default).
+
+The default synchronization thresholds exclude Kinect 8 for HD frames
+1390–1396 of `160906_band2`. When Kinect 8 is selected, use
+`--start-frame 400 --end-frame 2400 --skip-frames 1390-1396` to process
+the 1,993 remaining frames, assuming a complete export. The usual held-out
+range 400–699 requires no exclusions. The app preserves HD frame numbers
+and restarts the gain EMA at 1397, matching the two separate intervals
+[400, 1390) and [1397, 2400). For runtime measurements, apply the fastest
+95% rule once across all retained rows. For video, account for the missing
+frame numbers when encoding the rendered images.
 
 ## 5. Render the held-out views
 

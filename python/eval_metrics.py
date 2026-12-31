@@ -16,6 +16,11 @@ from typing import Any, Optional, Tuple
 import argparse
 import json
 
+if __package__:
+    from .panoptic_meta import require_accepted
+else:
+    from panoptic_meta import require_accepted
+
 # -------------------------
 # Utility
 # -------------------------
@@ -180,6 +185,8 @@ def evaluate_pair(
 def get_gt_path(frame_id: int, cam_id: int, gt_dir: Path) -> Path:
     gt_frame_dir = gt_dir / f"hd_{frame_id:08d}"
     gt_path = gt_frame_dir / f"k{cam_id:02d}_rgb.jpg.undist.jpg"
+    if gt_path.exists():
+        require_accepted(gt_frame_dir, cam_id)
     return gt_path
 
 def get_pred_path(frame_id: int, cam_id: int, pred_dir: Path) -> Path:

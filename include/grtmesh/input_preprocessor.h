@@ -27,6 +27,13 @@ void BuildUndistortMaps(const CameraCalibration& calibration,
                         std::vector<int16_t>& map_xy,
                         std::vector<uint16_t>& map_frac);
 
+// For each undistorted depth pixel, the row-major index of the nearest
+// distorted pixel, or -1 outside the image. Round the continuous coordinates
+// once, with half-pixel ties toward the larger coordinate. Indices are for
+// tightly packed input. The image must fit in INT32_MAX pixels.
+void BuildDepthUndistortMap(const CameraCalibration& calibration,
+                            std::vector<int32_t>& indices);
+
 // One sensor's frame as captured: the decoded color and depth images before
 // undistortion, in host memory, row-major and contiguous.
 struct SensorFrame {
@@ -45,9 +52,8 @@ struct SensorFrame {
 // color image (z-buffer at kDepthInColorScale, nearest-neighbor upsampling).
 // The results stay on the device (DeviceFrames, read in place by
 // Mesher::Process as a DeviceRgbdBatch) or are downloaded into host images.
-// The output matches the OpenCV CPU reference of the sample apps
-// (app/util.h, UndistortPreprocessor) pixel for pixel, except where that
-// path's parallel z-buffer races.
+// Both this path and the sample apps' CPU reference (UndistortPreprocessor)
+// retain the nearest positive color-camera Z at each z-buffer cell.
 class InputPreprocessor {
  public:
   struct Options {
@@ -94,7 +100,8 @@ class InputPreprocessor {
   // Builds the undistortion maps (on the host, once) for the cameras of
   // `cameras`; only their calibrations and depth_to_color are read. All
   // cameras must share the color and depth image sizes. Later frames must
-  // have the same cameras in the same order.
+  // have the same cameras in the same order. Run rejects changes to a
+  // slot's intrinsics, distortion, image size or depth_to_color transform.
   bool Init(const std::vector<SensorFrame>& cameras);
 
   // Preprocesses into `device`. `frames` receive the intrinsics, poses and

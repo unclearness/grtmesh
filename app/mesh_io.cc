@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -19,6 +20,16 @@ namespace {
 
 // The single material every OBJ gets (values follow bunny.mtl).
 constexpr const char* kDefaultMaterialName = "default_mat";
+
+// A buffered write may only report an error when the stream is closed.
+bool FinishWrite(std::ofstream& ofs, const std::string& path) {
+  ofs.close();
+  if (ofs.fail()) {
+    std::cerr << "couldn't write file: " << path << std::endl;
+    return false;
+  }
+  return true;
+}
 
 bool WriteMtl(const std::string& mtl_path, const std::string& diffuse_texname) {
   std::ofstream ofs(mtl_path);
@@ -45,9 +56,7 @@ bool WriteMtl(const std::string& mtl_path, const std::string& diffuse_texname) {
   if (!diffuse_texname.empty()) {
     ofs << "map_Kd " << diffuse_texname << "\n";
   }
-  ofs.close();
-
-  return true;
+  return FinishWrite(ofs, mtl_path);
 }
 
 bool WriteObj(const std::string& obj_path, const std::string& mtl_name,
@@ -89,9 +98,7 @@ bool WriteObj(const std::string& obj_path, const std::string& mtl_name,
     ofs << "\n";
   }
 
-  ofs.close();
-
-  return true;
+  return FinishWrite(ofs, obj_path);
 }
 
 }  // namespace
@@ -103,24 +110,43 @@ bool SaveAsObj(const std::string& path, const grtmesh::Mesh& mesh) {
   const std::string diffuse_texname = basename + ".jpg";
   const std::string mtl_name = basename + ".mtl";
 
-  WriteObj((dir / (basename + ".obj")).string(), mtl_name, mesh);
-  WriteMtl((dir / mtl_name).string(),
-           mesh.atlas.empty() ? "" : diffuse_texname);
-
+  // Write the referenced files before the OBJ that names them.
   if (!mesh.atlas.empty()) {
-    cv::Mat3b cv_tex;
-    CopyToMat(cv_tex, mesh.atlas);
-    cv::imwrite((dir / diffuse_texname).string(), cv_tex);
+    const std::string texture_path = (dir / diffuse_texname).string();
+    try {
+      cv::Mat3b cv_tex;
+      CopyToMat(cv_tex, mesh.atlas);
+      std::vector<uint8_t> jpeg;
+      if (!cv::imencode(".jpg", cv_tex, jpeg)) {
+        std::cerr << "couldn't encode atlas: " << texture_path << std::endl;
+        return false;
+      }
+      std::ofstream texture(texture_path, std::ios::binary);
+      texture.write(reinterpret_cast<const char*>(jpeg.data()),
+                    static_cast<std::streamsize>(jpeg.size()));
+      if (!FinishWrite(texture, texture_path)) return false;
+    } catch (const std::exception& e) {
+      std::cerr << "couldn't write atlas: " << texture_path << ": " << e.what()
+                << std::endl;
+      return false;
+    }
   }
-
-  return true;
+  if (!WriteMtl((dir / mtl_name).string(),
+                mesh.atlas.empty() ? "" : diffuse_texname)) {
+    return false;
+  }
+  return WriteObj((dir / (basename + ".obj")).string(), mtl_name, mesh);
 }
 
-void SavePointCloud(const std::string& path,
+bool SavePointCloud(const std::string& path,
                     const std::vector<grtmesh::RgbdFramePtr>& frames) {
   std::vector<Eigen::Vector3f> points;
 
   for (const auto& frame : frames) {
+    if (!frame || frame->depth.empty()) {
+      std::cerr << "missing host depth image for ply: " << path << std::endl;
+      return false;
+    }
     const grtmesh::DepthImage& depth = frame->depth;
     const grtmesh::CameraIntrinsics& intrin = frame->depth_intrinsics;
     const Eigen::Affine3f& c2w = frame->depth_to_world;
@@ -142,7 +168,7 @@ void SavePointCloud(const std::string& path,
   std::ofstream ofs(path);
   if (ofs.fail()) {
     std::cerr << "couldn't open ply: " << path << std::endl;
-    return;
+    return false;
   }
 
   ofs << "ply\n"
@@ -157,7 +183,7 @@ void SavePointCloud(const std::string& path,
   for (const auto& p : points) {
     ofs << p.x() << " " << p.y() << " " << p.z() << "\n";
   }
-  ofs.close();
+  return FinishWrite(ofs, path);
 }
 
 }  // namespace grtmesh::app

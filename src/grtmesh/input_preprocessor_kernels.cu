@@ -51,28 +51,14 @@ __global__ void RemapColorKernel(const uint8_t* __restrict__ src,
   }
 }
 
-// cv::remap INTER_NEAREST with CV_16SC2 + CV_16UC1 maps: OpenCV adds
-// NNDeltaTab_i (1 when the sub-pixel index is below one half) to map1.
 __global__ void RemapDepthKernel(const float* __restrict__ src,
                                  float* __restrict__ dst, int width, int height,
-                                 const short2* __restrict__ map1,
-                                 const uint16_t* __restrict__ map2,
+                                 const int32_t* __restrict__ indices,
                                  float far_threshold) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= width * height) return;
-  float v;
-  if (map1 == nullptr) {
-    v = src[i];
-  } else {
-    const short2 xy = map1[i];
-    const int a = map2[i] & 1023;
-    const int sx = xy.x + ((a & 31) < 16 ? 1 : 0);
-    const int sy = xy.y + ((a >> 5) < 16 ? 1 : 0);
-    v = (static_cast<unsigned>(sx) < static_cast<unsigned>(width) &&
-         static_cast<unsigned>(sy) < static_cast<unsigned>(height))
-            ? src[sy * width + sx]
-            : 0.f;
-  }
+  const int index = indices ? indices[i] : i;
+  const float v = index >= 0 ? src[index] : 0.f;
   dst[i] = v > far_threshold ? 0.f : v;
 }
 
@@ -83,7 +69,7 @@ __global__ void FillKernel(int* buffer, int n, int value) {
 
 // Same float operations, in the same order, as ProjectDepthToColor in
 // util.cc (no FMA contraction): x = (u - cx) * z / fx, p_c = t + R p_d,
-// u_c = round(x_c / z * fx_c * s + cx_c * s). Positive floats order like
+// u_c = round(x_c / z_c * fx_c * s + cx_c * s). Positive floats order like
 // their bit patterns, so atomicMin keeps the nearest surface.
 __global__ void ZBufferKernel(const float* __restrict__ depth, int width,
                               int height, DepthToColorParams p, int* zbuffer,
@@ -91,7 +77,7 @@ __global__ void ZBufferKernel(const float* __restrict__ depth, int width,
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= width * height) return;
   const float val = depth[i];
-  if (val < 1.17549435e-38f) return;  // FLT_MIN
+  if (!isfinite(val) || val < 1.17549435e-38f) return;  // FLT_MIN
   const int u = i % width, v = i / width;
   const float dx = __fdiv_rn(
       __fmul_rn(__fsub_rn(static_cast<float>(u), p.depth_cx), val), p.depth_fx);
@@ -106,14 +92,14 @@ __global__ void ZBufferKernel(const float* __restrict__ depth, int width,
     c[r] = __fadd_rn(p.translation[r], lin);
   }
   const float cz = c[2];
-  if (!(cz > 0.f)) return;
+  if (!(cz > 0.f) || !isfinite(cz)) return;
   const float cx = roundf(
-      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[0], val), p.color_fx), p.scale),
+      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[0], cz), p.color_fx), p.scale),
                 __fmul_rn(p.color_cx, p.scale)));
   const float cy = roundf(
-      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[1], val), p.color_fy), p.scale),
+      __fadd_rn(__fmul_rn(__fmul_rn(__fdiv_rn(c[1], cz), p.color_fy), p.scale),
                 __fmul_rn(p.color_cy, p.scale)));
-  if (cy < 0 || zh - 1 < cy || cx < 0 || zw - 1 < cx) return;
+  if (!(cy >= 0 && cy < zh && cx >= 0 && cx < zw)) return;
   atomicMin(zbuffer + static_cast<int>(cy) * zw + static_cast<int>(cx),
             __float_as_int(cz));
 }
@@ -137,9 +123,10 @@ void RemapColor(const uint8_t* src, uint8_t* dst, int width, int height,
 }
 
 void RemapDepth(const float* src, float* dst, int width, int height,
-                RemapMaps maps, float far_threshold, cudaStream_t stream) {
+                const int32_t* indices, float far_threshold,
+                cudaStream_t stream) {
   RemapDepthKernel<<<Blocks(width * height), kThreads, 0, stream>>>(
-      src, dst, width, height, maps.map1, maps.map2, far_threshold);
+      src, dst, width, height, indices, far_threshold);
 }
 
 void ProjectDepthToColor(const float* depth, int depth_width, int depth_height,

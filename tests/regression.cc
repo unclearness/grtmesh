@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "grtmesh/grtmesh.h"
+#include "grtmesh/input_preprocessor_kernels.cuh"
 #include "grtmesh/tex/color_correction_internal.h"
 #include "grtmesh/tex/view_selection.cuh"
 
@@ -454,19 +455,73 @@ void InputPreprocessorPassThrough() {
           "device run sets sizes, not pixels");
 }
 
+// At a radius of four pixels, the radial displacement is exactly k1.
+// Check both sides of a half pixel, including -0.5 and the image boundary.
+void DepthRemapReadsNearestPixel() {
+  constexpr int kW = 17, kH = 9;
+  constexpr float kFar = 77.f;
+  grtmesh::CameraCalibration c;
+  c.width = kW;
+  c.height = kH;
+  c.intrinsics = {8.f, 8.f, 8.f, 4.f};
+  std::vector<float> depth(kW * kH);
+  for (size_t i = 0; i < depth.size(); ++i) {
+    depth[i] = i % 11 == 0 ? 0.f : 1.f + i;
+  }
+  DeviceData<float> src(depth), dst(std::vector<float>(depth.size(), -1.f));
+  std::vector<int32_t> indices;
+  std::vector<float> expected(depth.size()), gpu(depth.size());
+  for (float k1 : {0.f, 0.49f, 0.5f, 0.51f}) {
+    c.distortion[0] = k1;
+    grtmesh::BuildDepthUndistortMap(c, indices);
+    Require(indices.size() == depth.size(), "one depth index per pixel");
+    for (int y = 0; y < kH; ++y) {
+      for (int x = 0; x < kW; ++x) {
+        const double dx = x - 8, dy = y - 4;
+        const double shift = k1 * (dx * dx + dy * dy) / 64;
+        const int sx = static_cast<int>(std::floor(x + dx * shift + 0.5));
+        const int sy = static_cast<int>(std::floor(y + dy * shift + 0.5));
+        const int i = y * kW + x;
+        const int j =
+            sx >= 0 && sx < kW && sy >= 0 && sy < kH ? sy * kW + sx : -1;
+        Require(indices[i] == j, "round once at the continuous source pixel");
+        expected[i] = j < 0 || depth[j] > kFar ? 0.f : depth[j];
+      }
+    }
+    DeviceData<int32_t> map(indices);
+    grtmesh::preprocess_kernels::RemapDepth(src.ptr, dst.ptr, kW, kH, map.ptr,
+                                            kFar, nullptr);
+    Require(cudaMemcpy(gpu.data(), dst.ptr, gpu.size() * sizeof(float),
+                       cudaMemcpyDeviceToHost) == cudaSuccess,
+            "download remapped depth");
+    Require(gpu == expected, "nearest depth, invalid pixels and far cut");
+  }
+
+  // At (12,4) the rational scale halves the radius. Tangential distortion
+  // then moves (10,4) by (-2.25,+0.75) pixels.
+  c.distortion = {0.f, 0.f, 0.375f, -0.375f, 0.f, 4.f, 0.f, 0.f};
+  grtmesh::BuildDepthUndistortMap(c, indices);
+  Require(indices[4 * kW + 12] == 5 * kW + 8, "rational and tangential warp");
+  c.distortion[5] = -4.f;
+  grtmesh::BuildDepthUndistortMap(c, indices);
+  Require(indices[4 * kW + 12] == -1, "singular radial denominator");
+}
+
 int main() {
   try {
     UndistortMapsMatchOpenCv();
     InputPreprocessorPassThrough();
+    DepthRemapReadsNearestPixel();
     AllocationFailureRecovery();
     RetainedCorrectionModesAndLayouts();
     ContextIsolation();
     ProjectionIsolation();
     RetainedAtlasAndMesherSwitch();
     PlainTexturedTransition();
-    std::cout << "PASS: undistortion maps = OpenCV, input preprocessing, "
-                 "context isolation, EMA reset, retained atlas, "
-                 "interleaved Meshers, plain/textured transitions\n";
+    std::cout << "PASS: color maps = OpenCV, input preprocessing, "
+                 "nearest depth remap, context isolation, EMA reset, "
+                 "retained atlas, interleaved Meshers, "
+                 "plain/textured transitions\n";
     return 0;
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << '\n';

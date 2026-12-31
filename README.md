@@ -112,8 +112,10 @@ nlohmann/json is used by the applications to load camera intrinsics, lens
 distortion and poses from Panoptic `kcalibration_*.json` and from the
 `cameras.json` of the generic multi-view RGB-D layout. The per-frame
 `meta.json` written by the Panoptic exporter records synchronization and
-selected image paths; the C++ loader reads the RGB/depth images directly. The
-`grtmesh` library has no JSON dependency.
+the selected images. When present, it must contain one successful pick per
+requested Kinect. The loader checks these records before decoding, even
+if old image files still exist. Legacy exports without metadata still use
+the image files directly. The `grtmesh` library has no JSON dependency.
 
 ## Data
 
@@ -282,6 +284,7 @@ Flags:
   --end-frame N
   --max-frames N
   --frame-stride N
+  --skip-frames A-B          omit HD frames A through B (inclusive, repeatable)
   --no-save-mesh
   --plain                   geometry-only pipeline (no texture stages)
   --occlusion-threshold F   absolute depth tolerance in meters (default 0.10)
@@ -329,6 +332,27 @@ numbers are HD frame numbers, so a partial export works as long as it covers
 the requested range. Images are read from disk frame by frame (the next frame
 is loaded and undistorted while the current one is reconstructed), or all at
 once before the loop with `--preload`.
+
+Every requested frame must contain both images for every selected Kinect.
+The default selects every Kinect in the calibration, so for an export with
+fewer Kinects (e.g. after `panoptic_download.py --num_kinects N`) choose them
+with `--kinect-ids` or `NUM_KINECTS`.
+
+To omit a known gap, pass `--skip-frames 1390-1396`. This excludes whole
+HD frames, including both endpoints, for all selected cameras. The flag
+can be repeated. It applies after the requested range and stride, without
+extending the range or renumbering outputs. At least one frame must remain.
+After each gap the mesher restarts, including the gain EMA. If gain dumps
+are enabled, subsequent segments use `segment_NNNNNN/` under the dump
+directory, named for the first retained frame after the gap. Use a fresh
+output directory to avoid including older files at excluded frame numbers.
+
+Camera slots stay in calibration order. If a selected image is missing or
+unreadable, processing stops at that frame and reports its path. The apps
+finish saving the preceding frame even if loading the next one fails.
+An empty frame range, failed initialization or failed output write also
+returns a nonzero exit code. Check the exit code before using the outputs,
+as a failed write can leave a partial set of files.
 
 Outputs (note there is no separator between `<data_name>` and the suffix):
 
@@ -440,10 +464,23 @@ for (;;) {
 }
 ```
 
-The maps equal `cv::initUndistortRectifyMap(..., CV_16SC2)` of OpenCV 4.x's
-AVX2 path entry for entry, so the result matches the OpenCV CPU path.
 `preprocessor.Run(sensor, frames)` downloads the images into `frames`
 instead.
+
+Color uses bilinear interpolation and fixed-point maps matching the OpenCV
+4.x AVX2 implementation of `cv::initUndistortRectifyMap(..., CV_16SC2)`.
+For depth, both paths use `BuildDepthUndistortMap` to round the continuous
+source coordinates once, with half-pixel ties toward the larger coordinate.
+This avoids both the 1/32-pixel quantization of the color maps and the
+[fixed-point nearest rounding bug](https://github.com/opencv/opencv/pull/29145)
+fixed in OpenCV 4.14.0 and 5.1.0. Out-of-bounds samples and depths beyond the
+far threshold become zero.
+
+Depth-to-color registration divides by the transformed color-camera depth.
+If several samples hit the same z-buffer cell, the nearest positive finite
+depth wins. These changes affect geometry and visibility. See the
+[reproduction notes](doc/reproduce_cmu_panoptic.md#3-build) to compare with
+earlier results.
 
 `mesh.atlas` owns its pixel storage (a pooled pinned CUDA host buffer). It
 stays valid after later frames and after the `Mesher` is destroyed. Copies of
@@ -463,6 +500,12 @@ correction history.
 Regression checks (requires a CUDA GPU): configure with
 `-DGRTMESH_BUILD_TESTS=ON`, build, then run
 `ctest --test-dir win_build -C Release --output-on-failure`.
+With `GRTMESH_BUILD_APPS=ON`, CTest also checks CPU and CUDA preprocessing
+against analytically projected depth samples, including strided CPU input.
+When a Python 3 interpreter is available, CTest also exercises both apps
+with missing cameras, an empty range and blocked output paths.
+Run `uv run python tests/test_panoptic_prepare.py` to test the Python
+exporter's handling of rejected pairs, interrupted writes and stale images.
 
 `app/mesh_io.cc` (`grtmesh::app::SaveAsObj`) shows how to write the result as OBJ +
 MTL + JPG.

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -58,11 +59,12 @@ using grtmesh::RgbdFramePtr;
 using grtmesh::VolumeParams;
 using grtmesh::app::RgbdSequenceDataset;
 using grtmesh::app::Stopwatch;
+using grtmesh::app::TryPreprocess;
 using grtmesh::app::UndistortPreprocessor;
 
 const int kOtherAppsThreadsNum = 2;  // For other apps on the PC
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) try {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--help" || a == "-h") {
@@ -149,11 +151,16 @@ int main(int argc, char* argv[]) {
       std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
   std::stringstream timestamp;
   timestamp << std::put_time(std::localtime(&now), "%Y%m%d_%H%M%S");
-  std::ofstream timing_csv(out_dir / ("timing_" + timestamp.str() + ".csv"));
+  const auto timing_path = out_dir / ("timing_" + timestamp.str() + ".csv");
+  std::ofstream timing_csv(timing_path);
   timing_csv << "frame,all,host2device,tsdf,mc,denoise,texture,device2host,"
                 "misc,texture_only,inpaint,cc_added_ms,cc_seam_before,cc_seam_"
                 "after,gpu_mem_used_mb"
              << std::endl;
+  if (!timing_csv) {
+    std::cerr << "Cannot write timing file " << timing_path << '\n';
+    return 1;
+  }
 
   VolumeParams volume_params;
   volume_params.min_corner = dataset.bounds_min();
@@ -174,14 +181,23 @@ int main(int argc, char* argv[]) {
   preprocessor.options.depth_far_threshold = extent.norm() * 2.f;
   std::vector<RgbdFramePtr> frames;
   std::vector<RgbdFramePtr> next_frames;
-  {
+  std::string error;
+  const auto first_step = [&]() {
     const auto first = dataset.Get(frames_to_process.front());
-    preprocessor.Init(first);
-    preprocessor.Run(first, frames);
+    return preprocessor.Init(first) && preprocessor.Run(first, frames);
+  };
+  if (!TryPreprocess(first_step, error)) {
+    std::cerr << "Preprocessing failed for frame " << frames_to_process.front()
+              << error << '\n';
+    return 1;
   }
 
   Mesher mesher;
-  mesher.Init(volume_params, frames);
+  if (!mesher.Init(volume_params, frames)) {
+    std::cerr << "Mesher initialization failed for frame "
+              << frames_to_process.front() << '\n';
+    return 1;
+  }
 
   // Same settings as the Panoptic runs of the paper, with the camera-ready
   // occlusion threshold (2 voxels).
@@ -203,26 +219,37 @@ int main(int argc, char* argv[]) {
   for (size_t n = 0; n < frames_to_process.size(); ++n) {
     const uint32_t frame = frames_to_process[n];
     // Load and preprocess the next frame while this one is reconstructed.
-    std::thread preprocess_thread([&]() {
+    bool next_ok = true;
+    std::jthread preprocess_thread([&]() {
       if (n + 1 < frames_to_process.size()) {
-        preprocessor.Run(dataset.Get(frames_to_process[n + 1]), next_frames);
+        const auto step = [&]() {
+          return preprocessor.Run(dataset.Get(frames_to_process[n + 1]),
+                                  next_frames);
+        };
+        next_ok = TryPreprocess(step, error);
       }
     });
 
     Mesh mesh;
     FrameReport report;
     Stopwatch watch;
-    mesher.Process(frames, params, mesh, &report);
+    const bool ok = mesher.Process(frames, params, mesh, &report);
     const double all_time = watch.ElapsedMs();
 
     preprocess_thread.join();
-    std::swap(frames, next_frames);
+    if (next_ok) std::swap(frames, next_frames);
+    if (!ok) {
+      std::cerr << "Reconstruction failed for frame " << frame << '\n';
+      return 1;
+    }
 
     if (save_mesh) {
-      grtmesh::app::SaveAsObj(
-          (out_dir / "mesh" / (grtmesh::app::Zfill(frame, 6) + ".obj"))
-              .string(),
-          mesh);
+      const auto path =
+          out_dir / "mesh" / (grtmesh::app::Zfill(frame, 6) + ".obj");
+      if (!grtmesh::app::SaveAsObj(path.string(), mesh)) {
+        std::cerr << "Mesh export failed for frame " << frame << '\n';
+        return 1;
+      }
     }
 
     const grtmesh::StageTimings& t = report.timings;
@@ -244,6 +271,20 @@ int main(int argc, char* argv[]) {
                << cc.mean_abs_seam_residual_before << ","
                << cc.mean_abs_seam_residual_after << ","
                << (gpu_total - gpu_free) / (1024.0 * 1024.0) << std::endl;
+    if (!timing_csv) {
+      std::cerr << "Cannot write timing file " << timing_path << '\n';
+      return 1;
+    }
+
+    // Stop only after this frame's mesh and timings are saved.
+    if (!next_ok) {
+      std::cerr << "Preprocessing failed for frame " << frames_to_process[n + 1]
+                << error << '\n';
+      return 1;
+    }
   }
   return 0;
+} catch (const std::exception& e) {
+  std::cerr << "multiview_rgbd: " << e.what() << '\n';
+  return 1;
 }

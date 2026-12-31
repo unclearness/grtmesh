@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -56,8 +57,8 @@ using grtmesh::kDepthInColorScale;
 
 // Fixed-point undistortion maps of `calibration` built by OpenCV
 // (cv::initUndistortRectifyMap with CV_16SC2: map1 integer pixel, map2
-// sub-pixel index; the intrinsics are kept). The CPU reference path uses
-// them; grtmesh::BuildUndistortMaps reproduces them without OpenCV.
+// sub-pixel index; the intrinsics are kept). The CPU reference uses them for
+// color. Depth uses grtmesh::BuildDepthUndistortMap on both paths.
 void BuildOpenCvUndistortMaps(const CameraCalibration& calibration,
                               cv::Mat& map1, cv::Mat& map2);
 
@@ -97,6 +98,10 @@ class MultiViewDataset {
   std::vector<SourceFramePtr> Get(uint32_t frame) const;
 
  protected:
+  // Check dataset-specific metadata only for frames actually requested.
+  virtual void ValidateFrame(uint32_t,
+                             const std::vector<SourceFramePtr>&) const {}
+
   // Registers the views (paths + calibration, no pixels) of `frame`; frames
   // must be added in ascending order.
   void AddFrame(uint32_t frame, std::vector<SourceFramePtr> views);
@@ -125,7 +130,11 @@ class UndistortPreprocessor {
   };
   Options options;
 
+  // Requires a nonempty camera list with no missing frames.
   bool Init(const std::vector<SourceFramePtr>& init_frames);
+  // Accepts strided images. A camera count other than Init's, missing images,
+  // size mismatches, missing maps or an empty projection grid are rejected
+  // before processing any camera. Worker exceptions propagate on the caller.
   bool Run(const std::vector<SourceFramePtr>& source,
            std::vector<grtmesh::RgbdFramePtr>& frames);
 
@@ -134,9 +143,18 @@ class UndistortPreprocessor {
     cv::Mat map1;
     cv::Mat map2;
   };
+  size_t num_cameras_ = 0;
   std::unordered_map<CameraCalibration, UndistortMaps, CameraCalibrationHash>
-      maps_;
+      color_maps_;
+  std::unordered_map<CameraCalibration, std::vector<int32_t>,
+                     CameraCalibrationHash>
+      depth_indices_;
 };
+
+// Returns the result of `step` (loading and preprocessing one frame). An
+// exception, e.g. for an unreadable image, returns false and puts ": <reason>"
+// in `error`, so that it does not leave a worker thread.
+bool TryPreprocess(const std::function<bool()>& step, std::string& error);
 
 // Applies the color-correction environment variables to `config`:
 // CC_TEMPORAL (EMA alpha), CC_DUMP_GAIN_DIR (gain-field dump directory) and
